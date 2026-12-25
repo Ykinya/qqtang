@@ -9,7 +9,7 @@ Expand-Archive -LiteralPath $Zip -DestinationPath $root
 $kit = Join-Path $root 'QQTang-Easy-Start'
 $game = Join-Path $kit 'QQTang-Local'
 $server = Join-Path $game 'runtime\bin\qqt-server-local.exe'
-$address = (Get-NetIPConfiguration | Where-Object IPv4DefaultGateway | Select-Object -First 1).IPv4Address.IPAddress
+$address = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notmatch '^(127\.|169\.254\.)' -and $_.AddressState -eq 'Preferred' } | Sort-Object InterfaceMetric | Select-Object -First 1).IPAddress
 function Assert([bool] $Condition, [string] $Message) { if (-not $Condition) { throw "FAILED: $Message" }; "ok: $Message" }
 function Hash([string] $Path) { (Get-FileHash -LiteralPath $Path).Hash }
 function Run([string] $Name, [string[]] $Arguments) {

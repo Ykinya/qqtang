@@ -84,6 +84,58 @@ func sameClientHost(left, right string) bool {
 	return leftIP != nil && rightIP != nil && leftIP.IsLoopback() && rightIP.IsLoopback()
 }
 
+// plausibleClientHost decides whether a datagram may come from the player who
+// owns a TCP session. Normally both have the same source address.
+//
+// Some home routers forward a UDP port by rewriting the source to their own
+// private address while they leave forwarded TCP alone. Every datagram of an
+// internet player then arrives from the gateway, and insisting on the public
+// address would silence that player for good. A private source cannot be
+// received from the internet without such a router, so everyone who reaches this
+// socket directly is still held to the address of the TCP session. The player's
+// UIN and room identity must match a live login in every case.
+func plausibleClientHost(tcpHost, udpHost string) bool {
+	return sameClientHost(tcpHost, udpHost) || maskedByRouter(tcpHost, udpHost)
+}
+
+func maskedByRouter(tcpHost, udpHost string) bool {
+	tcpIP, udpIP := net.ParseIP(tcpHost), net.ParseIP(udpHost)
+	return tcpIP != nil && udpIP != nil && udpIP.IsPrivate() && !tcpIP.IsPrivate() && !tcpIP.IsLoopback()
+}
+
+// maskedSourceHold is how long a working endpoint is protected when the source
+// address no longer identifies its owner. Clients are never silent this long
+// during a match, and a restarted client keeps trying.
+const maskedSourceHold = 3 * time.Second
+
+// maskedSourceConflicts keeps a datagram whose origin the router has hidden from
+// taking over a player who is still sending from another endpoint.
+func maskedSourceConflicts(session *connectionSession, presence roomPeerUDPEndpoint, remote *net.UDPAddr, now time.Time) bool {
+	if session == nil || presence.Address == nil || !maskedByRouter(remoteHost(session.remoteAddress), remote.IP.String()) {
+		return false
+	}
+	return (!presence.Address.IP.Equal(remote.IP) || presence.Address.Port != remote.Port) && now.Sub(presence.lastSeen) < maskedSourceHold
+}
+
+// sharedEndpointLocked finds another player registered at the same address and
+// port. Answers to that address reach only one of them, whoever the router
+// picks, which no server can correct.
+func (server *Server) sharedEndpointLocked(uin uint32, remote *net.UDPAddr) uint32 {
+	for other, presence := range server.roomPeerUDPPresence {
+		if other != uin && presence.Address != nil && presence.Address.IP.Equal(remote.IP) && presence.Address.Port == remote.Port {
+			return other
+		}
+	}
+	return 0
+}
+
+func (server *Server) logSharedEndpoint(uin, other uint32, remote *net.UDPAddr) {
+	server.log(logEvent{
+		Level: "warn", Event: "udp_endpoint_shared", AccountID: fmt.Sprint(uin), Result: fmt.Sprintf("with_%d", other),
+		ErrorContext: "the router merged two players into one UDP address", Network: "udp", RemoteAddress: remote.String(),
+	})
+}
+
 // withholdDirectPath keeps players who are not on one local network on the
 // server relay.
 //
@@ -162,6 +214,9 @@ func (server *Server) handleLegacyUDPKeepalive(connection *net.UDPConn, local st
 	if !found || presence.PlayerID != header.PlayerID {
 		return
 	}
+	if !sameLegacyUDPEndpoint(presence.Address, observed) && maskedSourceConflicts(session, presence, remote, time.Now()) {
+		return
+	}
 	if !sameLegacyUDPEndpoint(presence.Address, observed) &&
 		server.moveRoomPeerPresenceLocked(&presence, uint16(session.liveRoomID.Load()), header, connection, remote) != nil {
 		return
@@ -184,6 +239,7 @@ const (
 )
 
 func (server *Server) noteUplinkPacketLocked(presence *roomPeerUDPEndpoint, header game.LegacyUDPControlHeader, now time.Time) {
+	presence.lastSeen = now
 	quality := &presence.uplink
 	quality.received++
 	if !presence.multicastSeen {

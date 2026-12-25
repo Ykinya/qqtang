@@ -3,7 +3,7 @@ name: Windows server
 # Builds and tests the server program and the easy-start kit around it. Neither
 # contains client files: the kit downloads the v1.3.4 package on first use.
 # Only sources that match v1.3.4 may be built here, so main does not trigger it.
-# Pushing a tag v1.3.4-easy* publishes the kit as a release.
+# Creating a tag or release named v1.3.4-easy* attaches the kit to that release.
 on:
   push:
     branches: ["claude/adoring-allen-i45djn"]
@@ -83,8 +83,9 @@ jobs:
           name: easy-start
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: >
-          gh release create "$GITHUB_REF_NAME" QQTang-Easy-Start.zip
-          --repo "$GITHUB_REPOSITORY" --verify-tag --latest
-          --title "QQ堂一键联机包（v1.3.4 + 联机卡顿修复）"
-          --notes-file deploy/easy-start/RELEASE.md
+        # Publishing a release on the website creates the tag, so the release
+        # may already exist without its file.
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes ""
+          gh release upload "$GITHUB_REF_NAME" QQTang-Easy-Start.zip --clobber
+          gh release edit "$GITHUB_REF_NAME" --latest --title "QQ堂一键联机包（v1.3.4 + 联机卡顿修复）" --notes-file deploy/easy-start/RELEASE.md

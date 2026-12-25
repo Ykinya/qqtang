@@ -166,7 +166,7 @@ func (server *Server) scheduleCompetitiveAirborne(schedule competitiveAirborneSc
 						server.log(logEvent{Level: "error", Event: "competitive_airborne_notify_failed", ConnectionID: member.connectionID, RoomID: fmt.Sprint(schedule.RoomID), Result: fmt.Sprintf("game_%d", schedule.GameID), ErrorContext: packetErr.Error()})
 						continue
 					}
-					server.writeTCP(member.connection, member.connectionID, member.localAddress, member.remoteAddress, packet, "qqt_competitive_airborne_bomb")
+					server.pushTCP(member, packet, "qqt_competitive_airborne_bomb")
 				}
 				server.log(logEvent{Level: "info", Event: "competitive_airborne_dispatched", RoomID: fmt.Sprint(schedule.RoomID), Result: fmt.Sprintf("game_%d_bombs_%d_elapsed_ms_%d", schedule.GameID, len(batch.Bombs), batch.Time)})
 				timer.Reset(competitiveAirborneInterval(elapsed))

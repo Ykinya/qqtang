@@ -692,7 +692,7 @@ func (server *Server) broadcastRoomNotificationWhere(roomID uint16, actorUIN uin
 			})
 			continue
 		}
-		server.writeTCP(recipient.connection, recipient.connectionID, recipient.localAddress, recipient.remoteAddress, packet, result)
+		server.pushTCP(recipient, packet, result)
 	}
 }
 
@@ -760,7 +760,7 @@ func (server *Server) sendChatNotifications(recipients []*connectionSession, res
 			server.log(logEvent{Level: "error", Event: "chat_notification_build_failed", ConnectionID: recipient.connectionID, Result: result, ErrorContext: err.Error()})
 			continue
 		}
-		server.writeTCP(recipient.connection, recipient.connectionID, recipient.localAddress, recipient.remoteAddress, packet, result)
+		server.pushTCP(recipient, packet, result)
 	}
 }
 

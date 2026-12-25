@@ -119,7 +119,7 @@ func (server *Server) completeCompetitiveTimeoutOnRoomActor(schedule competitive
 			server.log(logEvent{Level: "error", Event: "competitive_timeout_notify_failed", ConnectionID: member.connectionID, RoomID: fmt.Sprint(schedule.RoomID), Result: fmt.Sprintf("game_%d", schedule.GameID), ErrorContext: buildErr.Error()})
 			continue
 		}
-		server.writeTCP(member.connection, member.connectionID, member.localAddress, member.remoteAddress, packet, timeoutResult)
+		server.pushTCP(member, packet, timeoutResult)
 	}
 	actor := members[0]
 	if err = server.completeCompetitiveRoomMatchOnRoomActor(actor, actor.connectionID, competitiveRoomSettlementCommit{GameOver: gameOver, Battle: battle}); err != nil {

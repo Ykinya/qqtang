@@ -470,7 +470,7 @@ func (server *Server) writeCompetitiveRoomMoneyNotifications(prepared []prepared
 			server.log(logEvent{Level: "warn", Event: "competitive_money_reward_notify_build_failed", ConnectionID: item.session.connectionID, RoomID: fmt.Sprint(roomID), Result: fmt.Sprintf("game_%d_player_%d", gameID, item.playerID), ErrorContext: err.Error()})
 			continue
 		}
-		server.writeTCP(item.session.connection, item.session.connectionID, item.session.localAddress, item.session.remoteAddress, moneyNotice, "qqt_competitive_game_money_reward")
+		server.pushTCP(item.session, moneyNotice, "qqt_competitive_game_money_reward")
 	}
 }
 

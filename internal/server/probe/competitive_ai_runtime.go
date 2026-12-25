@@ -2467,7 +2467,7 @@ func (server *Server) completeCompetitiveAIConclusionOnRoomActor(runtime *liveCo
 		if err != nil {
 			continue
 		}
-		server.writeTCP(member.connection, member.connectionID, member.localAddress, member.remoteAddress, packet, fmt.Sprintf("qqt_competitive_ai_game_over_winner_team_%d", resolution.WinnerTeamID))
+		server.pushTCP(member, packet, fmt.Sprintf("qqt_competitive_ai_game_over_winner_team_%d", resolution.WinnerTeamID))
 	}
 	actor := members[0]
 	if err := server.completeCompetitiveRoomMatchOnRoomActor(actor, actor.connectionID, competitiveRoomSettlementCommit{GameOver: gameOver, Battle: battle}); err != nil {

@@ -609,7 +609,7 @@ func (server *Server) competitiveFastSettlementAfterUnlock(session *connectionSe
 				server.log(logEvent{Level: "error", Event: "competitive_fast_game_over_build_failed", ConnectionID: member.connectionID, RoomID: fmt.Sprint(roomID), Result: fmt.Sprintf("game_%d", gameID), ErrorContext: err.Error()})
 				continue
 			}
-			server.writeTCP(member.connection, member.connectionID, member.localAddress, member.remoteAddress, packet, "qqt_competitive_game_over_fast_cooperative_loss")
+			server.pushTCP(member, packet, "qqt_competitive_game_over_fast_cooperative_loss")
 		}
 		if err := server.completeCompetitiveRoomMatch(session, connectionID, *settlement); err != nil {
 			server.log(logEvent{Level: "error", Event: "competitive_fast_completion_failed", ConnectionID: connectionID, RoomID: fmt.Sprint(roomID), Result: fmt.Sprintf("game_%d", gameID), ErrorContext: err.Error()})

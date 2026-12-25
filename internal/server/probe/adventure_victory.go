@@ -98,7 +98,7 @@ func (server *Server) completeAdventureFinalVictoryOnRoomActor(schedule adventur
 			server.log(logEvent{Level: "error", Event: "adventure_final_victory_encode_failed", ConnectionID: member.connectionID, RoomID: fmt.Sprint(schedule.roomID), ErrorContext: buildErr.Error()})
 			continue
 		}
-		server.writeTCP(member.connection, member.connectionID, member.localAddress, member.remoteAddress, notification, "qqt_adventure_game_over_final_loot_grace_expired")
+		server.pushTCP(member, notification, "qqt_adventure_game_over_final_loot_grace_expired")
 	}
 	var completionErr error
 	for _, actor := range members {

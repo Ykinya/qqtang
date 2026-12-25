@@ -154,6 +154,10 @@ type connectionSession struct {
 	remoteAddress        string
 	openedAt             time.Time
 	sendMu               sync.Mutex
+	pushMu               sync.Mutex
+	pushes               []queuedPush
+	pushBytes            int
+	pushing              bool
 	authUIN              uint32
 	authNonce            []byte
 	authChallengeExpires time.Time
@@ -1680,17 +1684,29 @@ func adventureDepartureGameOverData(battle *match.AdventureBattle, departure mat
 	return data, nil
 }
 
+// writeTCP sends on the calling connection's own behalf and waits for the
+// socket. Use pushTCP to notify another player.
 func (server *Server) writeTCP(connection net.Conn, id, local, remote string, data []byte, result string) bool {
 	if session := server.liveSessionForConnection(connection); session != nil {
 		session.sendMu.Lock()
 		defer session.sendMu.Unlock()
+		if !server.writePushesLocked(session) {
+			return false
+		}
 	}
-	if err := connection.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
+	return server.writeTCPFrame(connection, id, local, remote, data, result)
+}
+
+func (server *Server) writeTCPFrame(connection net.Conn, id, local, remote string, data []byte, result string) bool {
+	if err := connection.SetWriteDeadline(time.Now().Add(tcpWriteTimeout)); err != nil {
 		server.log(logEvent{Level: "error", Event: "set_write_deadline_failed", ConnectionID: id, ErrorContext: err.Error()})
 		return false
 	}
 	if _, err := connection.Write(data); err != nil {
 		server.log(logEvent{Level: "error", Event: "tcp_write_failed", ConnectionID: id, MessageLength: len(data), ErrorContext: err.Error()})
+		// Part of the frame may be on the wire, so the stream cannot be used
+		// again. Closing it also spares later writes the same timeout.
+		_ = connection.Close()
 		return false
 	}
 	server.captureRecord(capture.NewRecord(time.Now(), id, "server_to_client", "tcp", local, remote, data))

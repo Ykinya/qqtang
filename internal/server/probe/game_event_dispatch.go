@@ -1100,7 +1100,7 @@ func (server *Server) handleGameEventMessage(config ListenerConfig, session *con
 							packet := append([]byte(nil), inventoryRefresh...)
 							afterFollowUpAction = func() {
 								time.Sleep(50 * time.Millisecond)
-								server.writeTCP(actor.connection, actor.connectionID, actor.localAddress, actor.remoteAddress, packet,
+								server.pushTCP(actor, packet,
 									fmt.Sprintf("qqt_player_item_add_profile_item_%d_absolute_%d_actor_%d", remaining.ItemID, remaining.NumOfItem, use.PlayerID))
 							}
 						}

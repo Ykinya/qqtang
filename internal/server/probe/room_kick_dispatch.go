@@ -108,7 +108,7 @@ func (server *Server) handleKickOffPlayerMessage(config ListenerConfig, actor *c
 	targetUIN := request.PlayerUIN
 	postResponse := func() {
 		if len(targetNotification) != 0 {
-			server.writeTCP(target.connection, target.connectionID, target.localAddress, target.remoteAddress, targetNotification, "qqt_room_kicked")
+			server.pushTCP(target, targetNotification, "qqt_room_kicked")
 		}
 		server.broadcastRoomNotification(roomID, actorUIN, "qqt_room_kick_peer_leave", func(recipient []byte) ([]byte, error) {
 			return game.BuildLocalLeaveRoomNotification(recipient, roomID, leaveNotification)

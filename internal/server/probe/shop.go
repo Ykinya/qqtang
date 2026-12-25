@@ -166,8 +166,7 @@ func (server *Server) sendPrimaryInventoryItemsRefresh(uin, commodityID uint32, 
 		})
 		return
 	}
-	server.writeTCP(primary.connection, primary.connectionID, primary.localAddress, primary.remoteAddress,
-		packet, fmt.Sprintf("qqt_shop_inventory_items_%d_absolute", len(items)))
+	server.pushTCP(primary, packet, fmt.Sprintf("qqt_shop_inventory_items_%d_absolute", len(items)))
 }
 
 func buildInventoryItemsRefreshPacket(template []byte, uin, commodityID uint32, items []game.ItemInfo) ([]byte, error) {

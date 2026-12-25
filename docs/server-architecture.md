@@ -45,6 +45,12 @@ Windows 和 Linux 共用 [server-directory-local-ui.json](../configs/server-dire
 
 客户端负责场景演算和画面表现。服务端校验玩家身份、房间和对局归属，处理中继、规则事件与结算。实时数据和业务通知有各自的协议通道，见 [协议说明](protocol-overview.md)。
 
+所有玩家的实时移动由同一个 UDP 接收协程转发，因此该路径不能等待磁盘、控制台、其他玩家的 TCP 连接或 AI 世界：日志和抓包由 [asyncwriter](../internal/asyncwriter) 在后台写入，发给其他玩家的 TCP 通知使用 `pushTCP` 排队，发给 AI 的真人数据包进入每局独立的有序队列。修改该路径后，可用模拟客户端比较转发延迟：
+
+```sh
+QQTANG_LATENCY_REPORT=1 go test ./internal/server/probe -run TestMultiplayerLatencyReport -v
+```
+
 普通规则 1 的 AI 使用以下模块：
 
 | 模块 | 职责 |

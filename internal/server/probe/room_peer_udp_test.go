@@ -676,3 +676,88 @@ func encodeRoomPeerUDPTest(t *testing.T, sender, target *connectionSession, port
 	}
 	return data
 }
+
+func TestRoomPeerUDPMulticastFollowsSenderToNewPort(t *testing.T) {
+	server, actor, peer := newRoomPeerUDPTestServer(t)
+	serverSocket, actorOld, actorNew, actorMode0, peerSocket := listenRoomPeerUDPTest(t), listenRoomPeerUDPTest(t), listenRoomPeerUDPTest(t), listenRoomPeerUDPTest(t), listenRoomPeerUDPTest(t)
+	for _, socket := range []*net.UDPConn{serverSocket, actorOld, actorNew, actorMode0, peerSocket} {
+		defer socket.Close()
+	}
+	deliver := func(from *net.UDPConn, packet game.LegacyUDPControlPacket) {
+		t.Helper()
+		data, err := packet.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		server.handleLegacyUDPControl(serverSocket, "game-udp", "test", serverSocket.LocalAddr().String(), from.LocalAddr().(*net.UDPAddr), data)
+	}
+	register := func(session *connectionSession, socket *net.UDPConn) {
+		t.Helper()
+		presence := game.LegacyUDPControlPacket{
+			Header:   game.LegacyUDPControlHeader{PlayerID: session.Profile.PlayerID, UIN: session.UIN, Type: game.LegacyUDPPresenceType},
+			Presence: &game.LegacyUDPEndpoint{IPv4: [4]byte{127, 0, 0, 1}, Port: uint16(socket.LocalAddr().(*net.UDPAddr).Port)},
+		}
+		deliver(socket, presence)
+		expectLegacyUDPPresenceObserved(t, socket, serverSocket, presence)
+	}
+	multicast := func(from, to *connectionSession, number uint32) game.LegacyUDPControlPacket {
+		return game.LegacyUDPControlPacket{
+			Header:    game.LegacyUDPControlHeader{PlayerID: from.Profile.PlayerID, UIN: from.UIN, Type: game.LegacyUDPMulticastType, PacketNumber: number},
+			Multicast: &game.LegacyUDPMulticastPayload{Targets: []game.LegacyUDPMulticastTarget{{PlayerID: to.Profile.PlayerID, UIN: to.UIN}}, Data: []byte{1, 2, 3, 4}},
+		}
+	}
+	expect := func(socket *net.UDPConn, number uint32) {
+		t.Helper()
+		_ = socket.SetReadDeadline(time.Now().Add(time.Second))
+		data := make([]byte, game.LegacyUDPMaxDatagramSize)
+		n, _, err := socket.ReadFromUDP(data)
+		if err != nil {
+			t.Fatalf("packet %d was not relayed: %v", number, err)
+		}
+		got, err := game.DecodeLegacyUDPControlPacket(data[:n])
+		if err != nil || got.Header.PacketNumber != number {
+			t.Fatalf("relayed packet = %+v, %v; want number %d", got.Header, err, number)
+		}
+	}
+	actorEndpoint := func() int { return server.roomPeerUDPPresence[actor.UIN].Address.Port }
+	oldPort, newPort := actorOld.LocalAddr().(*net.UDPAddr).Port, actorNew.LocalAddr().(*net.UDPAddr).Port
+
+	register(actor, actorOld)
+	register(peer, peerSocket)
+	deliver(actorOld, multicast(actor, peer, 10))
+	expect(peerSocket, 10)
+
+	// The mode-0 rendezvous socket shares host and identity but is not a
+	// gameplay endpoint.
+	deliver(actorMode0, game.LegacyUDPControlPacket{
+		Header:   game.LegacyUDPControlHeader{PlayerID: actor.Profile.PlayerID, UIN: actor.UIN, Type: game.LegacyUDPRoomPeerType, PacketNumber: 1},
+		RoomPeer: &game.LegacyUDPRoomPeerPayload{TargetPlayerID: peer.Profile.PlayerID, TargetUIN: peer.UIN, Endpoint: game.LegacyUDPEndpoint{IPv4: [4]byte{127, 0, 0, 1}, Port: 1}},
+	})
+	deliver(actorMode0, multicast(actor, peer, 11))
+	if actorEndpoint() != oldPort {
+		t.Fatal("a mode-0 socket replaced the gameplay endpoint")
+	}
+
+	// NAT rebinding: the same socket now appears from another port. Both
+	// directions must follow it.
+	deliver(actorNew, multicast(actor, peer, 12))
+	expect(peerSocket, 12)
+	deliver(peerSocket, multicast(peer, actor, 5))
+	expect(actorNew, 5)
+
+	// A datagram delayed on the old path is stale and must not move it back.
+	deliver(actorOld, multicast(actor, peer, 11))
+	if actorEndpoint() != newPort {
+		t.Fatal("a delayed datagram moved the endpoint back to the dead port")
+	}
+
+	// Another host cannot take over the endpoint.
+	data, err := multicast(actor, peer, 13).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.handleLegacyUDPControl(serverSocket, "game-udp", "test", "", &net.UDPAddr{IP: net.IPv4(192, 0, 2, 9), Port: 40000}, data)
+	if actorEndpoint() != newPort {
+		t.Fatal("a foreign host moved the endpoint")
+	}
+}

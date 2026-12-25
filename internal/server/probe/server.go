@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"qqtang/internal/accountauth"
+	"qqtang/internal/asyncwriter"
 	"qqtang/internal/clientdata/sceneelement"
 	"qqtang/internal/game/battleai"
 	"qqtang/internal/game/battleengine"
@@ -78,6 +79,7 @@ type Server struct {
 	petExperienceTable          []uint32
 	logFile                     *os.File
 	logWriter                   io.Writer
+	logQueues                   []*asyncwriter.Writer
 	logMu                       sync.Mutex
 	applicationMu               sync.Mutex
 	roomActors                  roomActorSystem
@@ -151,6 +153,10 @@ type connectionSession struct {
 	remoteAddress        string
 	openedAt             time.Time
 	sendMu               sync.Mutex
+	pushMu               sync.Mutex
+	pushes               []queuedPush
+	pushBytes            int
+	pushing              bool
 	authUIN              uint32
 	authNonce            []byte
 	authChallengeExpires time.Time
@@ -481,7 +487,7 @@ func New(config Config) (*Server, error) {
 		return nil, err
 	}
 	server := &Server{
-		config: config, capture: captureWriter, logWriter: os.Stdout, sessionPath: sessionPath,
+		config: config, capture: captureWriter, sessionPath: sessionPath,
 		serverLifecycle:     newServerLifecycle(),
 		authenticationState: newAuthenticationState(),
 		mapCatalog:          catalog, adventureRules: adventureRules, roleRules: roleRules,
@@ -509,6 +515,7 @@ func New(config Config) (*Server, error) {
 		directoryHallPayload:  directoryHallPayload,
 		gameSectionID:         gameSectionID,
 	}
+	server.logWriter = server.queueLog(os.Stdout)
 	if config.GMHTTPAddress != "" {
 		gm, gmErr := gmserver.New(playerStore, itemEntries, equipmentCatalog, config.ClientRoot, config.playerProfileForUIN,
 			gmserver.WithCredentials(config.GMCredentials), gmserver.WithItemImageAliases(config.ItemImageAliasesPath),
@@ -548,7 +555,7 @@ func New(config Config) (*Server, error) {
 			}
 			return nil, fmt.Errorf("open log file: %w", err)
 		}
-		server.logWriter = io.MultiWriter(os.Stdout, server.logFile)
+		server.logWriter = io.MultiWriter(server.logWriter, server.queueLog(server.logFile))
 	}
 	server.competitiveAICloser = competitiveAICloser
 	competitiveAICloser = nil
@@ -608,6 +615,11 @@ func (server *Server) Start(ctx context.Context) error {
 				_ = server.Close()
 				return fmt.Errorf("listen udp/%s: %w", config.Address, err)
 			}
+			// Every player's movement shares this socket. The Windows default
+			// holds 64 KiB, a fraction of a second of a full room; these are
+			// requests, and an operating system may grant less.
+			_ = connection.SetReadBuffer(udpSocketBufferBytes)
+			_ = connection.SetWriteBuffer(udpSocketBufferBytes)
 			server.closers = append(server.closers, connection)
 			server.addresses = append(server.addresses, BoundAddress{Name: config.Name, Network: config.Network, Address: connection.LocalAddr().String()})
 			server.wg.Add(1)
@@ -729,6 +741,10 @@ func (server *Server) closeResources() error {
 	if err := server.capture.Close(); err != nil && first == nil {
 		first = err
 	}
+	for _, queue := range server.logQueues {
+		// Diagnostics are best effort: a paused console must not hold shutdown.
+		_ = queue.Close(logFlushTimeout)
+	}
 	if server.logFile != nil {
 		if err := server.logFile.Close(); err != nil && first == nil {
 			first = err
@@ -773,6 +789,7 @@ func (server *Server) handleTCP(ctx context.Context, connection net.Conn, config
 	server.log(logEvent{Level: "info", Event: "connection_opened", ConnectionID: id, Network: "tcp", LocalAddress: local, RemoteAddress: remote, Result: config.Name})
 	defer server.log(logEvent{Level: "info", Event: "connection_closed", ConnectionID: id, Network: "tcp", LocalAddress: local, RemoteAddress: remote, Result: config.Name})
 	buffer := make([]byte, server.config.MaxPacketSize)
+	acknowledge := promptAcknowledger(connection)
 	var pending []byte
 	defer func() {
 		close(session.done)
@@ -807,6 +824,7 @@ func (server *Server) handleTCP(ctx context.Context, connection net.Conn, config
 		}
 		n, err := connection.Read(buffer)
 		if n > 0 {
+			acknowledge()
 			data := append([]byte(nil), buffer[:n]...)
 			if config.Response.dynamicQQTSession() {
 				pending = append(pending, data...)
@@ -1646,17 +1664,29 @@ func adventureDepartureGameOverData(battle *match.AdventureBattle, departure mat
 	return data, nil
 }
 
+// writeTCP sends on the calling connection's own behalf and waits for the
+// socket. Use pushTCP to notify another player.
 func (server *Server) writeTCP(connection net.Conn, id, local, remote string, data []byte, result string) bool {
 	if session := server.liveSessionForConnection(connection); session != nil {
 		session.sendMu.Lock()
 		defer session.sendMu.Unlock()
+		if !server.writePushesLocked(session) {
+			return false
+		}
 	}
-	if err := connection.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
+	return server.writeTCPFrame(connection, id, local, remote, data, result)
+}
+
+func (server *Server) writeTCPFrame(connection net.Conn, id, local, remote string, data []byte, result string) bool {
+	if err := connection.SetWriteDeadline(time.Now().Add(tcpWriteTimeout)); err != nil {
 		server.log(logEvent{Level: "error", Event: "set_write_deadline_failed", ConnectionID: id, ErrorContext: err.Error()})
 		return false
 	}
 	if _, err := connection.Write(data); err != nil {
 		server.log(logEvent{Level: "error", Event: "tcp_write_failed", ConnectionID: id, MessageLength: len(data), ErrorContext: err.Error()})
+		// Part of the frame may be on the wire, so the stream cannot be used
+		// again. Closing it also spares later writes the same timeout.
+		_ = connection.Close()
 		return false
 	}
 	server.captureRecord(capture.NewRecord(time.Now(), id, "server_to_client", "tcp", local, remote, data))
@@ -1664,9 +1694,16 @@ func (server *Server) writeTCP(connection net.Conn, id, local, remote string, da
 	return true
 }
 
+const (
+	udpSocketBufferBytes = 1 << 20
+	udpReadRetryMinimum  = 10 * time.Millisecond
+	udpReadRetryMaximum  = time.Second
+)
+
 func (server *Server) serveUDP(ctx context.Context, connection *net.UDPConn, config ListenerConfig) {
 	defer server.wg.Done()
 	buffer := make([]byte, server.config.MaxPacketSize+1)
+	retryDelay := udpReadRetryMinimum
 	for {
 		if err := connection.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 			server.recordError(err)
@@ -1681,9 +1718,21 @@ func (server *Server) serveUDP(ctx context.Context, connection *net.UDPConn, con
 			if errors.As(err, &netErr) && netErr.Timeout() {
 				continue
 			}
-			server.recordError(fmt.Errorf("UDP read %s: %w", config.Name, err))
-			return
+			// A UDP socket has no connection to lose: errors such as a network
+			// adapter reset describe a moment, not this socket. Giving up here
+			// would freeze movement for every player until a server restart.
+			server.log(logEvent{Level: "warn", Event: "udp_read_failed", Result: config.Name, ErrorContext: err.Error(), Network: "udp"})
+			select {
+			case <-server.done:
+				return
+			case <-ctx.Done():
+				return
+			case <-time.After(retryDelay):
+			}
+			retryDelay = min(retryDelay*2, udpReadRetryMaximum)
+			continue
 		}
+		retryDelay = udpReadRetryMinimum
 		id := fmt.Sprintf("udp-%08d", server.connection.Add(1))
 		local := connection.LocalAddr().String()
 		if n > server.config.MaxPacketSize {
@@ -1726,11 +1775,38 @@ func (server *Server) recordError(err error) {
 	server.log(logEvent{Level: "error", Event: "server_error", ErrorContext: err.Error()})
 }
 
+const logFlushTimeout = 2 * time.Second
+
+// queueLog gives one log destination its own background writer, so neither a
+// slow disk nor a paused console window can delay packets or the other sink.
+func (server *Server) queueLog(sink io.Writer) io.Writer {
+	queue := asyncwriter.New(sink, asyncwriter.DefaultLimit, func(records uint64) []byte {
+		line, err := json.Marshal(logEvent{
+			Time: time.Now().UTC(), Level: "warn", Event: "log_records_dropped",
+			Result: fmt.Sprintf("records_%d", records), ErrorContext: "log destination is not keeping up",
+		})
+		if err != nil {
+			return nil
+		}
+		return append(line, '\n')
+	})
+	server.logQueues = append(server.logQueues, queue)
+	return logSink{queue}
+}
+
+// logSink hides one destination's errors from io.MultiWriter, which would
+// otherwise skip the remaining destinations for that record.
+type logSink struct{ queue *asyncwriter.Writer }
+
+func (sink logSink) Write(record []byte) (int, error) {
+	_, _ = sink.queue.Write(record)
+	return len(record), nil
+}
+
 func (server *Server) log(event logEvent) {
 	event.Time = time.Now().UTC()
 	server.logMu.Lock()
 	defer server.logMu.Unlock()
-	// Encoder already writes one complete JSON record. A new 4 KiB buffered
-	// writer flushed on every line adds an allocation without batching any IO.
+	// The encoder issues one Write per record, which the queue keeps whole.
 	_ = json.NewEncoder(server.logWriter).Encode(event)
 }

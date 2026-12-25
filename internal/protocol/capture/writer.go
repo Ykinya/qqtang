@@ -1,17 +1,23 @@
 package capture
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"os"
 	"sync"
+	"time"
+
+	"qqtang/internal/asyncwriter"
 )
 
+const closeFlushTimeout = 10 * time.Second
+
+// Writer appends records to one capture file. The file is written by a
+// background goroutine because records are produced on the packet paths.
 type Writer struct {
 	mu     sync.Mutex
 	file   *os.File
-	buffer *bufio.Writer
+	buffer *asyncwriter.Writer
 }
 
 func Open(path string) (*Writer, error) {
@@ -19,7 +25,7 @@ func Open(path string) (*Writer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open capture %s: %w", path, err)
 	}
-	return &Writer{file: file, buffer: bufio.NewWriter(file)}, nil
+	return &Writer{file: file, buffer: asyncwriter.New(file, asyncwriter.DefaultLimit, nil)}, nil
 }
 
 func (w *Writer) Write(record Record) error {
@@ -29,10 +35,7 @@ func (w *Writer) Write(record Record) error {
 		return fmt.Errorf("capture writer is closed")
 	}
 	if err := json.NewEncoder(w.buffer).Encode(record); err != nil {
-		return fmt.Errorf("encode capture: %w", err)
-	}
-	if err := w.buffer.Flush(); err != nil {
-		return fmt.Errorf("flush capture: %w", err)
+		return fmt.Errorf("write capture: %w", err)
 	}
 	return nil
 }
@@ -43,7 +46,7 @@ func (w *Writer) Close() error {
 	if w.file == nil {
 		return nil
 	}
-	flushErr := w.buffer.Flush()
+	flushErr := w.buffer.Close(closeFlushTimeout)
 	closeErr := w.file.Close()
 	w.file = nil
 	if flushErr != nil {

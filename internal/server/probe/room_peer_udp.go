@@ -174,10 +174,7 @@ func (server *Server) handleCompetitiveAIVirtualPeerHandshake(connection *net.UD
 		return false
 	}
 	humanPlayerID := sender.routingPlayerID()
-	runtime.mu.Lock()
-	_, human := runtime.humanIDs[humanPlayerID]
-	runtime.mu.Unlock()
-	if !human {
+	if !runtime.isHuman(humanPlayerID) {
 		return false
 	}
 
@@ -453,37 +450,88 @@ func (server *Server) handleLegacyUDPMulticast(connection *net.UDPConn, connecti
 	if virtualTargets == 0 {
 		return
 	}
-	// A real-client room is a byte-transparent relay and returns above without
-	// opening the gameplay body. Only a packet explicitly addressed to a current
-	// server-owned AI requires semantic decoding for the Go battle engine.
-	decodedBatch, decodeErr := game.DecodeQQTPPPGameplayBatch(packet.Multicast.Data)
-	if decodeErr != nil {
-		server.log(logEvent{
-			Level: "warn", Event: "competitive_ai_room_peer_batch_rejected", ConnectionID: connectionID,
-			AccountID: fmt.Sprint(packet.Header.UIN), RoomID: fmt.Sprint(roomID), Result: "decode_failed",
-			ErrorContext: decodeErr.Error(),
-			Network:      "udp", LocalAddress: local, RemoteAddress: remote.String(),
-		})
+	// Only a packet explicitly addressed to a current server-owned AI requires
+	// semantic decoding for the Go battle engine. That work waits for the AI
+	// world, so it must not run on this goroutine: it relays the movement of
+	// every player in every room.
+	gameID := sender.gameplayGameID()
+	runtime := server.competitiveAIRuntimeForGame(gameID)
+	if runtime == nil {
 		return
 	}
-	if sender == nil || decodedBatch.GameID != sender.gameplayGameID() {
-		server.log(logEvent{
-			Level: "warn", Event: "competitive_ai_room_peer_batch_rejected", ConnectionID: connectionID,
-			AccountID: fmt.Sprint(packet.Header.UIN), RoomID: fmt.Sprint(roomID), Result: "game_mismatch",
-			Network: "udp", LocalAddress: local, RemoteAddress: remote.String(),
+	runtime.queueHumanPacket(server, competitiveAIHumanPacket{
+		connectionID: connectionID, local: local, remote: remote.String(), roomID: roomID, gameID: gameID,
+		header: packet.Header, payload: packet.Multicast.Data,
+	})
+}
+
+type competitiveAIHumanPacket struct {
+	connectionID, local, remote string
+	roomID                      uint16
+	gameID                      uint32
+	header                      game.LegacyUDPControlHeader
+	payload                     []byte
+}
+
+// competitiveAIHumanPacketBacklog covers several seconds of a full room. The
+// AI world never falls that far behind on a working machine.
+const competitiveAIHumanPacketBacklog = 4096
+
+// queueHumanPacket hands one datagram to the AI world in arrival order without
+// waiting for it. Human recipients have already been served.
+func (runtime *liveCompetitiveAIRuntime) queueHumanPacket(server *Server, packet competitiveAIHumanPacket) {
+	runtime.humanPacketsOnce.Do(func() {
+		runtime.humanPackets = make(chan competitiveAIHumanPacket, competitiveAIHumanPacketBacklog)
+		server.runBackground(func() {
+			for {
+				select {
+				case next := <-runtime.humanPackets:
+					server.applyCompetitiveAIHumanPacket(next)
+				case <-runtime.stop:
+					return
+				case <-server.done:
+					return
+				}
+			}
 		})
+	})
+	select {
+	case runtime.humanPackets <- packet:
+	default:
+		server.log(logEvent{
+			Level: "warn", Event: "competitive_ai_human_packet_dropped", ConnectionID: packet.connectionID,
+			AccountID: fmt.Sprint(packet.header.UIN), RoomID: fmt.Sprint(packet.roomID), Result: "ai_world_overloaded", Network: "udp",
+		})
+	}
+}
+
+func (server *Server) applyCompetitiveAIHumanPacket(packet competitiveAIHumanPacket) {
+	reject := func(result string, err error) {
+		event := logEvent{
+			Level: "warn", Event: "competitive_ai_room_peer_batch_rejected", ConnectionID: packet.connectionID,
+			AccountID: fmt.Sprint(packet.header.UIN), RoomID: fmt.Sprint(packet.roomID), Result: result,
+			Network: "udp", LocalAddress: packet.local, RemoteAddress: packet.remote,
+		}
+		if err != nil {
+			event.ErrorContext = err.Error()
+		}
+		server.log(event)
+	}
+	batch, err := game.DecodeQQTPPPGameplayBatch(packet.payload)
+	if err != nil {
+		reject("decode_failed", err)
 		return
 	}
-	aiPackages, aiBatchErr := competitiveAIHumanPackagesFromBatch(decodedBatch, packet.Header.PlayerID)
-	if aiBatchErr != nil {
-		server.log(logEvent{
-			Level: "warn", Event: "competitive_ai_room_peer_batch_rejected", ConnectionID: connectionID,
-			AccountID: fmt.Sprint(packet.Header.UIN), RoomID: fmt.Sprint(roomID), Result: "identity_mismatch",
-			ErrorContext: aiBatchErr.Error(), Network: "udp", LocalAddress: local, RemoteAddress: remote.String(),
-		})
+	if batch.GameID != packet.gameID {
+		reject("game_mismatch", nil)
 		return
 	}
-	server.recordCompetitiveAIHumanUDPPackages(decodedBatch.GameID, packet.Header.PlayerID, packet.Header.PacketNumber, aiPackages)
+	packages, err := competitiveAIHumanPackagesFromBatch(batch, packet.header.PlayerID)
+	if err != nil {
+		reject("identity_mismatch", err)
+		return
+	}
+	server.recordCompetitiveAIHumanUDPPackages(batch.GameID, packet.header.PlayerID, packet.header.PacketNumber, packages)
 }
 
 // Only the server-owned recipient mirror applies this receive window. Human
@@ -699,10 +747,7 @@ func (server *Server) handleCompetitiveAIVirtualRoomPeer(connection *net.UDPConn
 	if !virtual {
 		return false
 	}
-	runtime.mu.Lock()
-	_, human := runtime.humanIDs[packet.Header.PlayerID]
-	runtime.mu.Unlock()
-	if !human || sender.liveRoomID.Load() != uint32(runtime.roomID) || sender.gameplayGameID() != runtime.gameID {
+	if !runtime.isHuman(packet.Header.PlayerID) || sender.liveRoomID.Load() != uint32(runtime.roomID) || sender.gameplayGameID() != runtime.gameID {
 		server.log(logEvent{
 			Level: "warn", Event: "competitive_ai_room_peer_rejected", ConnectionID: connectionID,
 			AccountID: fmt.Sprint(packet.Header.UIN), RoomID: fmt.Sprint(runtime.roomID),
@@ -819,14 +864,10 @@ func (server *Server) resolveLegacyUDPMulticastTargets(packet game.LegacyUDPCont
 	if gameID := sender.gameplayGameID(); gameID != 0 {
 		aiRuntime = server.competitiveAIRuntimeForGame(gameID)
 		if aiRuntime != nil && aiRuntime.roomID == roomID {
-			// Snapshot runtime membership before entering roomPeerUDPMu below.
-			// The AI world tick holds runtime.mu while resolving native UDP
-			// recipients, which takes roomPeerUDPMu. Taking the same locks in
-			// reverse order here deadlocks on the first client multicast after
-			// virtual movement/bomb projection.
-			aiRuntime.mu.Lock()
-			_, aiSenderHuman = aiRuntime.humanIDs[packet.Header.PlayerID]
-			aiRuntime.mu.Unlock()
+			// Never take runtime.mu here. The AI world tick holds it during
+			// model inference, which would make every player's movement wait,
+			// and while taking roomPeerUDPMu, which is locked below.
+			aiSenderHuman = aiRuntime.isHuman(packet.Header.PlayerID)
 		}
 	}
 	eligiblePeers := make(map[uint32]uint16)

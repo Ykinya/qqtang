@@ -384,6 +384,11 @@ type liveCompetitiveAIRuntime struct {
 	peerMu    sync.Mutex
 	inboundMu sync.Mutex
 	startOnce sync.Once
+	// humanMu guards humanIDs for readers that must not wait for mu. The only
+	// writer holds both.
+	humanMu          sync.RWMutex
+	humanPacketsOnce sync.Once
+	humanPackets     chan competitiveAIHumanPacket
 
 	roomID              uint16
 	gameID              uint32
@@ -662,8 +667,25 @@ func (runtime *liveCompetitiveAIRuntime) markNativePeerReady(humanPlayerID, virt
 	}
 }
 
+// isHuman reports whether a human still plays in this match. It never waits for
+// the AI world, so packet paths can use it while a model decision is running.
+func (runtime *liveCompetitiveAIRuntime) isHuman(playerID uint16) bool {
+	runtime.humanMu.RLock()
+	defer runtime.humanMu.RUnlock()
+	_, human := runtime.humanIDs[playerID]
+	return human
+}
+
+func (runtime *liveCompetitiveAIRuntime) nativePeerReady(humanPlayerID, virtualPlayerID uint16) bool {
+	runtime.peerMu.Lock()
+	defer runtime.peerMu.Unlock()
+	return runtime.nativePeers[liveCompetitiveAIPeerKey{humanPlayerID: humanPlayerID, virtualPlayerID: virtualPlayerID}]
+}
+
 func (server *Server) markCompetitiveAINativePeerReady(runtime *liveCompetitiveAIRuntime, humanPlayerID, virtualPlayerID uint16) {
-	if runtime == nil {
+	// Clients refresh every pair for the whole match. Only the first proof
+	// changes state and is worth waiting for the room.
+	if runtime == nil || runtime.nativePeerReady(humanPlayerID, virtualPlayerID) {
 		return
 	}
 	err := runRoomActor(server, runtime.roomID, "competitive-ai-peer-ready", func() error {
@@ -858,7 +880,9 @@ func (server *Server) recordCompetitiveAIHumanDepartureOnRoomActor(runtime *live
 	runtime.mu.Lock()
 	_, human := runtime.humanIDs[playerID]
 	if human {
+		runtime.humanMu.Lock()
 		delete(runtime.humanIDs, playerID)
+		runtime.humanMu.Unlock()
 	}
 	var err error
 	if human {

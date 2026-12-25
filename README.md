@@ -4,13 +4,16 @@
 
 ## 和朋友联机（最简单的方式）
 
-到[发布页](https://github.com/Ykinya/qqtang/releases)下载 `QQTang-Easy-Start.zip`，解压后：
+到[发布页](https://github.com/Ykinya/qqtang/releases)下载，两种包任选一种，启动的都是修复了联机卡顿的服务端：
+
+- `QQTang-Full.zip`：完整包，解压就能玩。见[完整包使用说明](https://github.com/Ykinya/qqtang/blob/main/deploy/easy-start/完整包使用说明.md)。
+- `QQTang-Easy-Start.zip`：小包，第一次运行时自动下载 v1.3.4 游戏包。见[一键联机包使用说明](https://github.com/Ykinya/qqtang/blob/main/deploy/easy-start/使用说明.md)。
+
+解压后：
 
 - **房主**双击 `1-房主启动`，按提示选地址，把显示的“服务器地址”发给朋友。
 - **玩家**双击 `2-玩家启动`，输入房主发来的地址。
 - 不玩了，房主双击 `3-停止服务端`。
-
-脚本会自动下载 v1.3.4 游戏包，并为房主换上修复了联机卡顿的服务端。详见[一键联机包使用说明](https://github.com/Ykinya/qqtang/blob/main/deploy/easy-start/使用说明.md)。
 
 ## 普通玩家
 

@@ -793,6 +793,7 @@ func (server *Server) handleTCP(ctx context.Context, connection net.Conn, config
 		}
 	}
 	buffer := make([]byte, server.config.MaxPacketSize)
+	acknowledge := promptAcknowledger(connection)
 	var pending []byte
 	defer func() {
 		close(session.done)
@@ -827,6 +828,7 @@ func (server *Server) handleTCP(ctx context.Context, connection net.Conn, config
 		}
 		n, err := connection.Read(buffer)
 		if n > 0 {
+			acknowledge()
 			data := append([]byte(nil), buffer[:n]...)
 			if config.Response.dynamicQQTSession() {
 				pending = append(pending, data...)

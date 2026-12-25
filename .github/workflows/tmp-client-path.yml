@@ -11,7 +11,7 @@ jobs:
         run: |
           curl.exe -sSfL -o D:\p.zip https://github.com/kuuhaku1314/qqtang/releases/download/v1.3.4/QQTang-Local.zip
           if ((Get-FileHash D:\p.zip).Hash -ne 'fd9d80320605bebbe6c5d42fa182dfbe74486405fa3718093513b10969fabec7') { throw 'hash' }
-          tar.exe -xf D:\p.zip -C D:\
+          [IO.Compression.ZipFile]::ExtractToDirectory('D:\p.zip', 'D:\')
           Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class E{[DllImport("kernel32.dll")]public static extern uint GetACP();}'
           "ACP $([E]::GetACP())"
           foreach ($dir in 'D:\QQTang', 'D:\QQ Tang', 'D:\一键联机') {

@@ -44,7 +44,9 @@ Assert ($result.ok -and (Get-Process qqt-server-local).Path -eq $installed) 'the
 # a documentation range, so anything sent to the public address would fail.
 Run '1-房主启动' @('-Address', '203.0.113.9', '-Yes')
 Assert ($code -eq 0 -and @(Get-Process Client).Count -eq 1) 'the host game starts without reaching the public address'
-$udp = (Get-NetUDPEndpoint -LocalPort 18000).LocalAddress
+$udp = @(Get-NetUDPEndpoint -LocalPort 18000 | ForEach-Object LocalAddress)
+"UDP 18000 is bound to: $($udp -join ', ')"
+Get-Content "$game\runtime\logs\local-server.stdout.log" | Select-String 'listener_started' | ForEach-Object { $_.Line }
 Assert ($udp -contains '127.0.0.2' -and $udp -contains '0.0.0.0') 'the host has its own UDP address'
 Run '4-联机检查' @()
 Assert ($code -eq 0 -and $text -match '还没有人登录过') 'the check works before anybody logged in'

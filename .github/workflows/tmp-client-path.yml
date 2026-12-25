@@ -1,0 +1,34 @@
+name: Temporary client path check
+on:
+  push:
+    branches: ["claude/adoring-allen-i45djn"]
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - shell: pwsh
+        run: |
+          curl.exe -sSfL -o D:\p.zip https://github.com/kuuhaku1314/qqtang/releases/download/v1.3.4/QQTang-Local.zip
+          if ((Get-FileHash D:\p.zip).Hash -ne 'fd9d80320605bebbe6c5d42fa182dfbe74486405fa3718093513b10969fabec7') { throw 'hash' }
+          tar.exe -xf D:\p.zip -C D:\
+          Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class E{[DllImport("kernel32.dll")]public static extern uint GetACP();}'
+          "ACP $([E]::GetACP())"
+          foreach ($dir in 'D:\QQTang', 'D:\QQ Tang', 'D:\一键联机') {
+            New-Item -ItemType Directory $dir | Out-Null
+            Move-Item D:\QQTang-Local "$dir\QQTang-Local"
+            $g = "$dir\QQTang-Local"; $core = "$g\runtime\bin\qqt-launcher-core.exe"
+            "===== $dir"
+            & $core -root $g -action start-server | ConvertFrom-Json | ForEach-Object { "server: $($_.ok) $($_.message)" }
+            & $core -root $g -action start-client -server-ip 127.0.0.1 | ConvertFrom-Json | ForEach-Object { "client: $($_.ok) $($_.message)" }
+            $p = Start-Process "$g\runtime\client-patched\Client.exe" -WorkingDirectory "$g\runtime\client-patched" -PassThru
+            Start-Sleep 6
+            if ($p.HasExited) { "direct start exited 0x{0:X}" -f $p.ExitCode } else { "direct start alive, title '$($p.MainWindowTitle)', modules $((Get-Process -Id $p.Id).Modules.Count)"; Stop-Process $p -Force }
+            & $core -root $g -action stop-clients | Out-Null; & $core -root $g -action stop-server | Out-Null; Start-Sleep 2
+            Move-Item $g D:\QQTang-Local
+          }
+          "===== modules the client needs that this runner lacks"
+          $dumpbin = Get-ChildItem 'C:\Program Files\Microsoft Visual Studio' -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          $client = 'D:\QQTang-Local\runtime\client-patched'
+          $need = foreach ($f in 'Client.exe','Core.dll','GFX.dll','QQTModules.dll') { & $dumpbin.FullName /dependents "$client\$f" | Where-Object { $_ -match '^\s+(\S+\.(dll|DLL))\s*$' } | ForEach-Object { $Matches[1] } }
+          $need | Sort-Object -Unique | Where-Object { -not (Test-Path "$client\$_") -and -not (Test-Path "C:\Windows\SysWOW64\$_") -and $_ -notmatch '^api-ms' }

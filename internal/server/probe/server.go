@@ -609,6 +609,11 @@ func (server *Server) Start(ctx context.Context) error {
 				_ = server.Close()
 				return fmt.Errorf("listen udp/%s: %w", config.Address, err)
 			}
+			// Every player's movement shares this socket. The Windows default
+			// holds 64 KiB, a fraction of a second of a full room; these are
+			// requests, and an operating system may grant less.
+			_ = connection.SetReadBuffer(udpSocketBufferBytes)
+			_ = connection.SetWriteBuffer(udpSocketBufferBytes)
 			server.closers = append(server.closers, connection)
 			server.addresses = append(server.addresses, BoundAddress{Name: config.Name, Network: config.Network, Address: connection.LocalAddr().String()})
 			server.wg.Add(1)
@@ -1693,9 +1698,16 @@ func (server *Server) writeTCP(connection net.Conn, id, local, remote string, da
 	return true
 }
 
+const (
+	udpSocketBufferBytes = 1 << 20
+	udpReadRetryMinimum  = 10 * time.Millisecond
+	udpReadRetryMaximum  = time.Second
+)
+
 func (server *Server) serveUDP(ctx context.Context, connection *net.UDPConn, config ListenerConfig) {
 	defer server.wg.Done()
 	buffer := make([]byte, server.config.MaxPacketSize+1)
+	retryDelay := udpReadRetryMinimum
 	for {
 		if err := connection.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 			server.recordError(err)
@@ -1710,9 +1722,21 @@ func (server *Server) serveUDP(ctx context.Context, connection *net.UDPConn, con
 			if errors.As(err, &netErr) && netErr.Timeout() {
 				continue
 			}
-			server.recordError(fmt.Errorf("UDP read %s: %w", config.Name, err))
-			return
+			// A UDP socket has no connection to lose: errors such as a network
+			// adapter reset describe a moment, not this socket. Giving up here
+			// would freeze movement for every player until a server restart.
+			server.log(logEvent{Level: "warn", Event: "udp_read_failed", Result: config.Name, ErrorContext: err.Error(), Network: "udp"})
+			select {
+			case <-server.done:
+				return
+			case <-ctx.Done():
+				return
+			case <-time.After(retryDelay):
+			}
+			retryDelay = min(retryDelay*2, udpReadRetryMaximum)
+			continue
 		}
+		retryDelay = udpReadRetryMinimum
 		id := fmt.Sprintf("udp-%08d", server.connection.Add(1))
 		local := connection.LocalAddr().String()
 		if n > server.config.MaxPacketSize {

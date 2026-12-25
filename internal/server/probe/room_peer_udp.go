@@ -34,6 +34,11 @@ type roomPeerUDPEndpoint struct {
 	Local        string
 	Listener     string
 	LastUpdated  time.Time
+	// multicastNumber is the newest Type-2 number accepted from this mode-1
+	// endpoint. It is separate from PacketNumber, which the server advances
+	// itself for waiting-room relays.
+	multicastNumber uint32
+	multicastSeen   bool
 }
 
 type roomPeerRelayDiagnosticKey struct {
@@ -847,8 +852,17 @@ func (server *Server) resolveLegacyUDPMulticastTargets(packet game.LegacyUDPCont
 	defer server.roomPeerUDPMu.Unlock()
 	server.pruneRoomPeerUDPEndpointsLocked(now)
 	presence, found := server.roomPeerUDPPresence[packet.Header.UIN]
-	if !found || presence.PlayerID != packet.Header.PlayerID || !sameLegacyUDPEndpoint(presence.Address, observedSource) {
+	if !found || presence.PlayerID != packet.Header.PlayerID {
 		return 0, nil, nil, 0, fmt.Errorf("sender mode-1 endpoint %s has no current Type-1 presence", remote)
+	}
+	if !sameLegacyUDPEndpoint(presence.Address, observedSource) {
+		if err := server.moveRoomPeerPresenceLocked(&presence, roomID, packet.Header, remote); err != nil {
+			return 0, nil, nil, 0, err
+		}
+	}
+	if !presence.multicastSeen || legacyUDPSequenceAfter(packet.Header.PacketNumber, presence.multicastNumber) {
+		presence.multicastSeen, presence.multicastNumber = true, packet.Header.PacketNumber
+		server.roomPeerUDPPresence[packet.Header.UIN] = presence
 	}
 
 	resolved := make([]roomPeerUDPEndpoint, 0, len(packet.Multicast.Targets))
@@ -890,6 +904,36 @@ func (server *Server) resolveLegacyUDPMulticastTargets(packet game.LegacyUDPCont
 		return 0, nil, nil, 0, fmt.Errorf("multicast contains no current room target with mode-1 presence")
 	}
 	return roomID, sender, resolved, virtualTargets, nil
+}
+
+// moveRoomPeerPresenceLocked follows a player whose router assigned a new
+// public UDP port. Home routers and carrier NAT drop idle UDP mappings, often
+// while everyone waits in a room, and the 5.2 client sends no further Type-1
+// once it has been answered. Keeping the old port would reject everything this
+// player sends and deliver everything sent to them into a dead mapping, for the
+// rest of the session.
+//
+// The caller has already matched UIN, player ID and host against the live TCP
+// session, which is exactly what a Type-1 registration requires. On top of that
+// the packet must be newer than the last one accepted, so a delayed datagram
+// from the previous port cannot move the endpoint back.
+func (server *Server) moveRoomPeerPresenceLocked(presence *roomPeerUDPEndpoint, roomID uint16, header game.LegacyUDPControlHeader, remote *net.UDPAddr) error {
+	if presence.multicastSeen && !legacyUDPSequenceAfter(header.PacketNumber, presence.multicastNumber) {
+		return fmt.Errorf("sender mode-1 endpoint %s is superseded by %s", remote, presence.Address)
+	}
+	// The mode-0 rendezvous socket never carries Type-2 traffic and does not
+	// listen for it.
+	if mode0, found := server.roomPeerUDPEndpoints[roomPeerUDPKey{RoomID: roomID, UIN: header.UIN}]; found &&
+		mode0.Address != nil && mode0.Address.IP.Equal(remote.IP) && mode0.Address.Port == remote.Port {
+		return fmt.Errorf("sender endpoint %s is a mode-0 endpoint", remote)
+	}
+	server.log(logEvent{
+		Level: "info", Event: "room_peer_udp_endpoint_moved", AccountID: fmt.Sprint(header.UIN), RoomID: fmt.Sprint(roomID),
+		Result: fmt.Sprintf("previous_%s", presence.Address), Network: "udp", LocalAddress: presence.Local, RemoteAddress: remote.String(),
+	})
+	presence.Address = cloneUDPAddr(remote)
+	presence.LastUpdated = time.Now()
+	return nil
 }
 
 func (server *Server) validateLegacyUDPSender(header game.LegacyUDPControlHeader, remote *net.UDPAddr) (*connectionSession, error) {

@@ -1,12 +1,13 @@
 name: Windows server
 
-# Builds and tests only the server program. The published artifact is a drop-in
-# replacement for runtime/bin/qqt-server-local.exe in the v1.3.4 package and
-# contains no client files.
+# Builds and tests the server program and the easy-start kit around it. Neither
+# contains client files: the kit downloads the v1.3.4 package on first use.
+# Only sources that match v1.3.4 may be built here, so main does not trigger it.
+# Pushing a tag v1.3.4-easy* publishes the kit as a release.
 on:
   push:
     branches: ["claude/adoring-allen-i45djn"]
-  workflow_dispatch:
+    tags: ["v1.3.4-easy*"]
 
 permissions:
   contents: read
@@ -17,8 +18,6 @@ jobs:
     timeout-minutes: 30
     env:
       CGO_ENABLED: "1"
-      PACKAGE_URL: https://github.com/kuuhaku1314/qqtang/releases/download/v1.3.4/QQTang-Local.zip
-      PACKAGE_SHA256: fd9d80320605bebbe6c5d42fa182dfbe74486405fa3718093513b10969fabec7
     defaults:
       run:
         shell: pwsh
@@ -47,33 +46,45 @@ jobs:
           go build -tags onnxruntime -trimpath -o dist/qqt-server-local.exe ./cmd/qqt-server
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           (Get-FileHash dist/qqt-server-local.exe -Algorithm SHA256).Hash.ToLower() + "  qqt-server-local.exe" | Tee-Object dist/SHA256.txt
-      - name: Start inside the v1.3.4 package
+      - name: Package the easy-start kit
         run: |
-          $work = Join-Path $env:RUNNER_TEMP 'package'
-          $zip = Join-Path $env:RUNNER_TEMP 'package.zip'
-          curl.exe -sSfL -o $zip $env:PACKAGE_URL
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:PACKAGE_SHA256) { throw 'package hash mismatch' }
-          tar.exe -xf $zip -C (New-Item -ItemType Directory -Force $work)
-          $root = Join-Path $work 'QQTang-Local'
-          Copy-Item dist/qqt-server-local.exe (Join-Path $root 'runtime/bin/qqt-server-local.exe') -Force
-          $out = Join-Path $env:RUNNER_TEMP 'stdout.log'; $err = Join-Path $env:RUNNER_TEMP 'stderr.log'
-          $server = Start-Process (Join-Path $root 'runtime/bin/qqt-server-local.exe') -ArgumentList '-config','configs\server-directory-local-ui.json' -WorkingDirectory $root -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
-          $ready = $false
-          for ($i = 0; $i -lt 60 -and -not $server.HasExited -and -not $ready; $i++) {
-            Start-Sleep -Seconds 1
-            $ready = [bool](Select-String -Path $out -Pattern '"event":"server_ready"' -Quiet)
-          }
-          $ports = (Get-NetTCPConnection -OwningProcess $server.Id -State Listen).LocalPort | Sort-Object -Unique
-          $udp = (Get-NetUDPEndpoint -OwningProcess $server.Id).LocalPort
-          Stop-Process -Id $server.Id -Force
-          Get-Content $err
-          if (-not $ready) { throw 'server did not become ready' }
-          "TCP: $ports; UDP: $udp"
-          foreach ($port in 17000, 18000, 18001, 18080, 18443) { if ($ports -notcontains $port) { throw "TCP $port is not listening" } }
-          if ($udp -notcontains 18000) { throw 'UDP 18000 is not listening' }
+          $kit = 'kit/QQTang-Easy-Start'
+          New-Item -ItemType Directory -Force $kit | Out-Null
+          Copy-Item deploy/easy-start/*.cmd $kit
+          Copy-Item deploy/easy-start/tools $kit -Recurse
+          Copy-Item dist/qqt-server-local.exe "$kit/tools"
+          $guide = Get-Content -Raw -Encoding utf8 deploy/easy-start/使用说明.md
+          [IO.File]::WriteAllText("$PWD/$kit/使用说明.txt", ($guide -replace "\r?\n", "`r`n"), [Text.UTF8Encoding]::new($true))
+          Compress-Archive -Path $kit -DestinationPath QQTang-Easy-Start.zip
+          Get-FileHash QQTang-Easy-Start.zip
+      - name: Host and join with the kit
+        run: ./scripts/test-easy-start.ps1 -Zip QQTang-Easy-Start.zip
       - uses: actions/upload-artifact@v4
         with:
           name: qqt-server-windows-amd64
           path: dist/
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: easy-start
+          path: QQTang-Easy-Start.zip
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: easy-start
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" QQTang-Easy-Start.zip
+          --repo "$GITHUB_REPOSITORY" --verify-tag --latest
+          --title "QQ堂一键联机包（v1.3.4 + 联机卡顿修复）"
+          --notes-file deploy/easy-start/RELEASE.md

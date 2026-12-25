@@ -2,6 +2,16 @@
 
 > **本项目永久免费，请勿付费购买。** 公开获取地址：<https://github.com/kuuhaku1314/qqtang>
 
+## 和朋友联机（最简单的方式）
+
+到[发布页](https://github.com/Ykinya/qqtang/releases)下载 `QQTang-Easy-Start.zip`，解压后：
+
+- **房主**双击 `1-房主启动`，按提示选地址，把显示的“服务器地址”发给朋友。
+- **玩家**双击 `2-玩家启动`，输入房主发来的地址。
+- 不玩了，房主双击 `3-停止服务端`。
+
+脚本会自动下载 v1.3.4 游戏包，并为房主换上修复了联机卡顿的服务端。详见[一键联机包使用说明](https://github.com/Ykinya/qqtang/blob/main/deploy/easy-start/使用说明.md)。
+
 ## 普通玩家
 
 注：较旧的 Windows 或未安装运行库的 Windows Server 启动时，可能提示 `onnxruntime error` 或 DLL 初始化失败。请安装 [Microsoft Visual C++ x64 运行库](https://aka.ms/vc14/vc_redist.x64.exe)，安装完成后重新启动服务端。

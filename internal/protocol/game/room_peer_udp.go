@@ -251,6 +251,10 @@ func DecodeLegacyUDPControlPacket(data []byte) (LegacyUDPControlPacket, error) {
 			return LegacyUDPControlPacket{}, fmt.Errorf("legacy UDP room-peer packet targets its sender")
 		}
 		packet.RoomPeer = &roomPeer
+	case LegacyUDPKeepaliveType:
+		if packet.Header.RouteBytes != 0 || len(payload) != 0 {
+			return LegacyUDPControlPacket{}, fmt.Errorf("legacy UDP keepalive carries %d payload bytes", len(payload))
+		}
 	default:
 		return LegacyUDPControlPacket{}, fmt.Errorf("legacy UDP control type %d is unsupported", packet.Header.Type)
 	}
@@ -289,6 +293,10 @@ func (packet LegacyUDPControlPacket) Encode() ([]byte, error) {
 		binary.BigEndian.PutUint16(payload[0:2], packet.RoomPeer.TargetPlayerID)
 		binary.BigEndian.PutUint32(payload[2:6], packet.RoomPeer.TargetUIN)
 		copy(payload[6:12], encodeLegacyUDPEndpoint(packet.RoomPeer.Endpoint))
+	case LegacyUDPKeepaliveType:
+		if packet.Presence != nil || packet.Multicast != nil || packet.RoomPeer != nil {
+			return nil, fmt.Errorf("legacy UDP keepalive packet has inconsistent payload")
+		}
 	default:
 		return nil, fmt.Errorf("legacy UDP control type %d is unsupported", packet.Header.Type)
 	}

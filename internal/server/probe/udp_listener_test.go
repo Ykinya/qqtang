@@ -61,13 +61,3 @@ func TestUDPListenerSurvivesReadErrors(t *testing.T) {
 	}
 	await("message_received")
 }
-
-type lineChannel chan string
-
-func (lines lineChannel) Write(data []byte) (int, error) {
-	select {
-	case lines <- string(data):
-	default:
-	}
-	return len(data), nil
-}

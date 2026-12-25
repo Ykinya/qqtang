@@ -796,6 +796,7 @@ func (server *Server) projectRoomMatchSessions(lockedActor *connectionSession, r
 		}
 	}
 	server.liveMu.RUnlock()
+	server.scheduleMatchUDPStatus(roomID)
 	for _, member := range candidates {
 		if member == lockedActor {
 			_, selected := playerIDs[member.Profile.PlayerID]

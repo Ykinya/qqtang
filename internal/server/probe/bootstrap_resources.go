@@ -48,6 +48,7 @@ type serverStaticResources struct {
 	petFoodsByItem        map[uint16]petcatalog.FoodLink
 	petExperienceTable    []uint32
 	directoryHallPayload  []byte
+	hostHallPayload       []byte
 	gameSectionID         uint16
 }
 
@@ -105,6 +106,10 @@ func loadServerStaticResources(config Config) (serverStaticResources, error) {
 		resources.directoryHallPayload, err = directory.BuildLocalHallPayload(native)
 		if err != nil {
 			return resources, fmt.Errorf("build configured directory hall payload: %w", err)
+		}
+		resources.hostHallPayload, err = buildHostHallPayload(*config.DirectoryHall)
+		if err != nil {
+			return resources, fmt.Errorf("build host directory hall payload: %w", err)
 		}
 		resources.gameSectionID = native.SectionID
 	}

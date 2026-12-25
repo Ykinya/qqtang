@@ -38,7 +38,7 @@ $present = @{}; foreach ($file in $files) { $present[$file.path] = $true }
 $removed = @($upstream.Keys | Where-Object { -not $present[$_] })
 "changed or added: $($changed.Count)"; $changed
 "removed: $($removed.Count)"; $removed
-$expected = 'runtime/bin/qqt-server-local.exe', '1-房主启动.cmd', '2-玩家启动.cmd', '3-停止服务端.cmd', '使用说明.txt', 'tools/easy-start.ps1', 'tools/full-package.txt'
+$expected = 'runtime/bin/qqt-server-local.exe', '1-房主启动.cmd', '2-玩家启动.cmd', '3-停止服务端.cmd', '4-联机检查.cmd', '使用说明.txt', 'tools/easy-start.ps1', 'tools/full-package.txt'
 if (Compare-Object $expected $changed) { throw 'the package differs from upstream in unexpected files' }
 if ($removed | Where-Object { $_ -notmatch 'linux' }) { throw 'upstream files are missing' }
 $manifest = [ordered]@{ schema_version = 1; generated_utc = [DateTime]::UtcNow.ToString('o'); package_name = 'QQTang-Full'; files = @($files) }

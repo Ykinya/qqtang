@@ -33,6 +33,13 @@ func (server *Server) handlePeerTransportMessage(session *connectionSession, con
 		})
 		return protocolMessageResult{handled: true, result: "qqt_peer_udp_ok_rejected"}
 	}
+	if server.withholdDirectPath(session, request) {
+		server.log(logEvent{
+			Level: "info", Event: "peer_direct_path_withheld", ConnectionID: connectionID, AccountID: fmt.Sprint(session.UIN),
+			RoomID: fmt.Sprint(session.liveRoomID.Load()), Result: fmt.Sprintf("peer_%d", request.DestinationUIN),
+		})
+		return protocolMessageResult{handled: true, result: "qqt_peer_direct_path_withheld"}
+	}
 	notification := game.TransferUDPOKNotification{
 		RecipientUIN: request.DestinationUIN, ClientTime: request.ClientTime,
 		SourcePlayerID: session.Profile.PlayerID, SourceUIN: request.SourceUIN,

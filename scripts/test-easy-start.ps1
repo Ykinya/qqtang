@@ -3,7 +3,8 @@
 param([Parameter(Mandatory)] [string] $Zip)
 $ErrorActionPreference = 'Stop'
 $env:QQTANG_NO_PAUSE = '1'
-$root = Join-Path $env:RUNNER_TEMP '一键 联机'   # a space and Chinese characters on purpose
+# The runner's code page is 1252: a space and "é" must work, Chinese cannot.
+$root = Join-Path $env:RUNNER_TEMP ('Jeu ' + [char] 0xE9)
 Expand-Archive -LiteralPath $Zip -DestinationPath $root
 $kit = Join-Path $root 'QQTang-Easy-Start'
 $game = Join-Path $kit 'QQTang-Local'
@@ -17,6 +18,13 @@ function Run([string] $Name, [string[]] $Arguments) {
     $script:code = $LASTEXITCODE
     Write-Host $script:text
 }
+
+$goodKit = $kit
+$kit = Join-Path $env:RUNNER_TEMP '一键联机\QQTang-Easy-Start'
+Expand-Archive -LiteralPath $Zip -DestinationPath (Split-Path $kit)
+Run '2-玩家启动' @('-Address', $address)
+Assert ($code -eq 1 -and $text -match 'D:\\QQTang' -and -not (Test-Path "$kit\QQTang-Local*")) 'an unusable folder is explained before downloading'
+$kit = $goodKit
 
 Run '1-房主启动' @('-Address', $address, '-NoClient', '-Yes')
 Assert ($code -eq 0) 'host start succeeds from an empty folder'
@@ -45,10 +53,8 @@ Assert ([bool] ($accounts | Where-Object { $_.uin -eq 1000003 -and $_.nickname -
 Run '2-玩家启动' @('-Address', '127.0.0.2.example.invalid')
 Assert ($code -eq 1 -and $text -match '没有成功') 'an unreachable host gives an error'
 
-# The game window needs a desktop with graphics, which a runner may lack.
 Run '2-玩家启动' @('-Address', $address)
-"client start on this runner: exit code $code"
-Get-Process Client, qqt-login-immediate -ErrorAction SilentlyContinue | Format-Table Id, ProcessName, MainWindowTitle | Out-String | Write-Host
+Assert ($code -eq 0 -and (Get-Process Client, qqt-login-immediate).Count -eq 2) 'the real client starts and waits for a login'
 & "$game\runtime\bin\qqt-launcher-core.exe" -root $game -action stop-clients | Out-Null
 
 Run '3-停止服务端' @()

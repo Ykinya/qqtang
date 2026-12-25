@@ -91,9 +91,19 @@ function Get-Package {
     return $partial
 }
 
+# The 2000s client opens its files through the system's ANSI code page. A folder
+# name with other characters makes it fail with an unhelpful error window.
+function Assert-UsablePath([string] $Path) {
+    $ansi = [Text.Encoding]::Default
+    if ($ansi.CodePage -ne 65001 -and $ansi.GetString($ansi.GetBytes($Path)) -ceq $Path) { return }
+    if ($Path -match '^[\x20-\x7E]+$') { return }
+    throw "游戏在这个文件夹里打不开，因为路径里有这台电脑的游戏不支持的字：`n$Path`n请把整个文件夹移到只有英文和数字的位置，例如 D:\QQTang，再重新运行。"
+}
+
 function Install-Game {
     $game = Find-GameFolder
-    if ($game) { return $game }
+    if ($game) { Assert-UsablePath $game; return $game }
+    Assert-UsablePath $kit
     $target = Join-Path $kit 'QQTang-Local'
     if (Test-Path -LiteralPath $target) {
         throw "这里已有一个 QQTang-Local 文件夹，但它不是完整的 v1.3.4：`n$target`n请把它改名或移走后重新运行（里面的存档在 runtime\data）。"

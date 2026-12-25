@@ -101,7 +101,7 @@ jobs:
     permissions:
       contents: write
     env:
-      TAG: v1.3.4-full1
+      TAG: v1.3.4-full2
     defaults:
       run:
         shell: pwsh
@@ -123,6 +123,6 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $found = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" | ConvertFrom-Json | Where-Object tag_name -eq $env:TAG
           if ($found | Where-Object { -not $_.draft }) { "$env:TAG is already published; leaving it alone"; exit 0 }
-          if (-not $found) { gh release create $env:TAG --draft --target $env:GITHUB_SHA --title 'QQ堂完整包：解压就能玩（v1.3.4 + 联机卡顿修复）' --notes-file deploy/easy-start/RELEASE-FULL.md }
+          if (-not $found) { gh release create $env:TAG --draft --target $env:GITHUB_SHA --title 'QQ堂完整包 2：修复公网互相看不到（v1.3.4）' --notes-file deploy/easy-start/RELEASE-FULL.md }
           else { gh release edit $env:TAG --draft --target $env:GITHUB_SHA --notes-file deploy/easy-start/RELEASE-FULL.md }
           gh release upload $env:TAG QQTang-Full.zip --clobber

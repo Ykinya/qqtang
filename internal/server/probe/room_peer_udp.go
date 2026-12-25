@@ -39,6 +39,7 @@ type roomPeerUDPEndpoint struct {
 	// itself for waiting-room relays.
 	multicastNumber uint32
 	multicastSeen   bool
+	uplink          roomPeerUplinkQuality
 }
 
 type roomPeerRelayDiagnosticKey struct {
@@ -89,6 +90,8 @@ func (server *Server) handleLegacyUDPControl(connection *net.UDPConn, listenerNa
 		server.handleLegacyUDPMulticast(connection, connectionID, local, remote, packet, data)
 	case game.LegacyUDPRoomPeerType:
 		server.handleLegacyUDPRoomPeer(connection, listenerName, connectionID, local, remote, packet, data)
+	case game.LegacyUDPKeepaliveType:
+		server.handleLegacyUDPKeepalive(connection, local, remote, packet.Header)
 	}
 	return true
 }
@@ -160,7 +163,7 @@ func (server *Server) handleCompetitiveAIVirtualPeerHandshake(connection *net.UD
 	server.liveMu.RLock()
 	var sender *connectionSession
 	for _, live := range server.liveSessions {
-		if live.liveUIN.Load() == handshake.UIN && remoteHost(live.remoteAddress) == remoteIP {
+		if live.liveUIN.Load() == handshake.UIN && sameClientHost(remoteHost(live.remoteAddress), remoteIP) {
 			sender = live
 			break
 		}
@@ -190,7 +193,7 @@ func (server *Server) handleCompetitiveAIVirtualPeerHandshake(connection *net.UD
 		return false
 	}
 
-	serverIP := net.ParseIP(server.config.NetworkSettings.ServerIP).To4()
+	serverIP := server.advertisedUDPAddress(connection)
 	localAddress, ok := connection.LocalAddr().(*net.UDPAddr)
 	if serverIP == nil || !ok || localAddress.Port <= 0 || localAddress.Port > 65535 {
 		server.log(logEvent{Level: "error", Event: "competitive_ai_peer_handshake_failed", ConnectionID: connectionID, AccountID: fmt.Sprint(handshake.UIN), RoomID: fmt.Sprint(runtime.roomID), MessageLength: len(data), ErrorContext: "authoritative UDP endpoint is unavailable", Network: "udp", LocalAddress: local, RemoteAddress: remote.String()})
@@ -222,7 +225,7 @@ func (server *Server) resolveLegacyUDPPeerHandshakeTargets(handshake game.Legacy
 	server.liveMu.RLock()
 	var sender *connectionSession
 	for _, live := range server.liveSessions {
-		if live.liveUIN.Load() == handshake.UIN && remoteHost(live.remoteAddress) == remoteIP {
+		if live.liveUIN.Load() == handshake.UIN && sameClientHost(remoteHost(live.remoteAddress), remoteIP) {
 			sender = live
 			break
 		}
@@ -278,7 +281,7 @@ func isLegacyUDPControlDatagram(data []byte) bool {
 		return false
 	}
 	switch game.LegacyUDPMessageType(binary.BigEndian.Uint16(data[13:15])) {
-	case game.LegacyUDPPresenceType, game.LegacyUDPMulticastType, game.LegacyUDPRoomPeerType:
+	case game.LegacyUDPPresenceType, game.LegacyUDPMulticastType, game.LegacyUDPRoomPeerType, game.LegacyUDPKeepaliveType:
 		return true
 	default:
 		return false
@@ -313,6 +316,7 @@ func (server *Server) handleLegacyUDPPresence(connection *net.UDPConn, listenerN
 		PlayerID: packet.Header.PlayerID, PacketNumber: packetNumber,
 		Address: cloneUDPAddr(remote), Connection: connection,
 		Local: local, Listener: listenerName, LastUpdated: now,
+		uplink: roomPeerUplinkQuality{since: now},
 	}
 	server.roomPeerUDPMu.Unlock()
 	server.log(logEvent{
@@ -432,7 +436,7 @@ func legacyUDPSequenceAfter(candidate, reference uint32) bool {
 }
 
 func (server *Server) handleLegacyUDPMulticast(connection *net.UDPConn, connectionID, local string, remote *net.UDPAddr, packet game.LegacyUDPControlPacket, data []byte) {
-	roomID, sender, targets, virtualTargets, err := server.resolveLegacyUDPMulticastTargets(packet, remote)
+	roomID, sender, targets, virtualTargets, err := server.resolveLegacyUDPMulticastTargets(connection, packet, remote)
 	if err != nil {
 		server.log(logEvent{
 			Level: "warn", Event: "room_peer_udp_multicast_rejected", ConnectionID: connectionID,
@@ -446,7 +450,7 @@ func (server *Server) handleLegacyUDPMulticast(connection *net.UDPConn, connecti
 	// dispatch created by an earlier Type-2 fact, while 0x0FAD consumes an object
 	// installed by that stream. Relay the authenticated ciphertext unchanged so
 	// packet number, batch indexes, message order and channel all remain native.
-	server.relayLegacyUDPMulticastPayload(connection, connectionID, local, packet.Header.UIN, roomID, data, targets, "current")
+	server.relayLegacyUDPMulticastPayload(connectionID, local, packet.Header.UIN, roomID, data, targets, "current")
 	if virtualTargets == 0 {
 		return
 	}
@@ -582,13 +586,15 @@ func competitiveAIHumanPackagesFromBatch(batch game.GameplayBatch, senderPlayerI
 	return packages, nil
 }
 
-func (server *Server) relayLegacyUDPMulticastPayload(connection *net.UDPConn, connectionID, local string, senderUIN uint32, roomID uint16, data []byte, targets []roomPeerUDPEndpoint, relayKind string) map[uint16]struct{} {
+func (server *Server) relayLegacyUDPMulticastPayload(connectionID, local string, senderUIN uint32, roomID uint16, data []byte, targets []roomPeerUDPEndpoint, relayKind string) map[uint16]struct{} {
 	delivered := make(map[uint16]struct{}, len(targets))
 	for _, target := range targets {
 		// Relay the authenticated original ciphertext byte-for-byte. The decoded
 		// batch above is classification evidence only; rewriting it would require
 		// re-encryption and could alter native sequence/acknowledgement semantics.
-		if _, err := connection.WriteToUDP(data, target.Address); err != nil {
+		// The recipient accepts datagrams only from the address it registered
+		// with, which need not be the socket this sender used.
+		if _, err := target.Connection.WriteToUDP(data, target.Address); err != nil {
 			server.log(logEvent{
 				Level: "error", Event: "room_peer_udp_multicast_write_failed", ConnectionID: connectionID,
 				AccountID: fmt.Sprint(senderUIN), RoomID: fmt.Sprint(roomID), MessageLength: len(data),
@@ -774,7 +780,7 @@ func (server *Server) handleCompetitiveAIVirtualRoomPeer(connection *net.UDPConn
 		Listener: listenerName, LastUpdated: now,
 	}
 	server.roomPeerUDPMu.Unlock()
-	serverIP := net.ParseIP(server.config.NetworkSettings.ServerIP).To4()
+	serverIP := server.advertisedUDPAddress(connection)
 	localAddress, ok := connection.LocalAddr().(*net.UDPAddr)
 	if serverIP == nil || !ok || localAddress.Port <= 0 || localAddress.Port > 65535 {
 		server.log(logEvent{
@@ -833,7 +839,7 @@ func (server *Server) handleCompetitiveAIVirtualRoomPeer(connection *net.UDPConn
 	return true
 }
 
-func (server *Server) resolveLegacyUDPMulticastTargets(packet game.LegacyUDPControlPacket, remote *net.UDPAddr) (uint16, *connectionSession, []roomPeerUDPEndpoint, int, error) {
+func (server *Server) resolveLegacyUDPMulticastTargets(connection *net.UDPConn, packet game.LegacyUDPControlPacket, remote *net.UDPAddr) (uint16, *connectionSession, []roomPeerUDPEndpoint, int, error) {
 	if packet.Multicast == nil || remote == nil {
 		return 0, nil, nil, 0, fmt.Errorf("multicast packet or observed endpoint is absent")
 	}
@@ -897,14 +903,12 @@ func (server *Server) resolveLegacyUDPMulticastTargets(packet game.LegacyUDPCont
 		return 0, nil, nil, 0, fmt.Errorf("sender mode-1 endpoint %s has no current Type-1 presence", remote)
 	}
 	if !sameLegacyUDPEndpoint(presence.Address, observedSource) {
-		if err := server.moveRoomPeerPresenceLocked(&presence, roomID, packet.Header, remote); err != nil {
+		if err := server.moveRoomPeerPresenceLocked(&presence, roomID, packet.Header, connection, remote); err != nil {
 			return 0, nil, nil, 0, err
 		}
 	}
-	if !presence.multicastSeen || legacyUDPSequenceAfter(packet.Header.PacketNumber, presence.multicastNumber) {
-		presence.multicastSeen, presence.multicastNumber = true, packet.Header.PacketNumber
-		server.roomPeerUDPPresence[packet.Header.UIN] = presence
-	}
+	server.noteUplinkPacketLocked(&presence, packet.Header, now)
+	server.roomPeerUDPPresence[packet.Header.UIN] = presence
 
 	resolved := make([]roomPeerUDPEndpoint, 0, len(packet.Multicast.Targets))
 	seen := make(map[roomPeerUDPKey]struct{}, len(packet.Multicast.Targets))
@@ -958,7 +962,7 @@ func (server *Server) resolveLegacyUDPMulticastTargets(packet game.LegacyUDPCont
 // session, which is exactly what a Type-1 registration requires. On top of that
 // the packet must be newer than the last one accepted, so a delayed datagram
 // from the previous port cannot move the endpoint back.
-func (server *Server) moveRoomPeerPresenceLocked(presence *roomPeerUDPEndpoint, roomID uint16, header game.LegacyUDPControlHeader, remote *net.UDPAddr) error {
+func (server *Server) moveRoomPeerPresenceLocked(presence *roomPeerUDPEndpoint, roomID uint16, header game.LegacyUDPControlHeader, connection *net.UDPConn, remote *net.UDPAddr) error {
 	if presence.multicastSeen && !legacyUDPSequenceAfter(header.PacketNumber, presence.multicastNumber) {
 		return fmt.Errorf("sender mode-1 endpoint %s is superseded by %s", remote, presence.Address)
 	}
@@ -973,6 +977,9 @@ func (server *Server) moveRoomPeerPresenceLocked(presence *roomPeerUDPEndpoint, 
 		Result: fmt.Sprintf("previous_%s", presence.Address), Network: "udp", LocalAddress: presence.Local, RemoteAddress: remote.String(),
 	})
 	presence.Address = cloneUDPAddr(remote)
+	if connection != nil {
+		presence.Connection = connection
+	}
 	presence.LastUpdated = time.Now()
 	return nil
 }
@@ -985,7 +992,7 @@ func (server *Server) validateLegacyUDPSender(header game.LegacyUDPControlHeader
 	server.liveMu.RLock()
 	candidates := make([]*connectionSession, 0, 1)
 	for _, live := range server.liveSessions {
-		if live.liveUIN.Load() == header.UIN && remoteHost(live.remoteAddress) == remoteIP {
+		if live.liveUIN.Load() == header.UIN && sameClientHost(remoteHost(live.remoteAddress), remoteIP) {
 			candidates = append(candidates, live)
 		}
 	}
@@ -1012,7 +1019,7 @@ func (server *Server) validateRoomPeerUDPSender(packet game.LegacyUDPControlPack
 	candidates := make([]*connectionSession, 0, 2)
 	for _, live := range server.liveSessions {
 		uin := live.liveUIN.Load()
-		if uin == packet.Header.UIN && remoteHost(live.remoteAddress) == remoteIP || uin == packet.RoomPeer.TargetUIN {
+		if uin == packet.Header.UIN && sameClientHost(remoteHost(live.remoteAddress), remoteIP) || uin == packet.RoomPeer.TargetUIN {
 			candidates = append(candidates, live)
 		}
 	}
@@ -1020,7 +1027,7 @@ func (server *Server) validateRoomPeerUDPSender(packet game.LegacyUDPControlPack
 	var sender, target *connectionSession
 	for _, live := range candidates {
 		uin, playerID := live.liveUIN.Load(), live.routingPlayerID()
-		if uin == packet.Header.UIN && playerID == packet.Header.PlayerID && remoteHost(live.remoteAddress) == remoteIP {
+		if uin == packet.Header.UIN && playerID == packet.Header.PlayerID && sameClientHost(remoteHost(live.remoteAddress), remoteIP) {
 			sender = live
 		}
 		if uin == packet.RoomPeer.TargetUIN && playerID == packet.RoomPeer.TargetPlayerID {

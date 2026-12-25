@@ -1,6 +1,6 @@
 ﻿[CmdletBinding()]
 param(
-    [Parameter(Mandatory)] [ValidateSet('Host', 'Player', 'Stop', 'Firewall')] [string] $Role,
+    [Parameter(Mandatory)] [ValidateSet('Host', 'Player', 'Stop', 'Check', 'Firewall')] [string] $Role,
     # The remaining parameters answer the questions in advance.
     [string] $Address = '',
     [string] $ServerProgram = '',
@@ -174,6 +174,60 @@ function Start-Game([string] $Game, [string] $Target) {
     Write-Host '游戏已启动，请在游戏窗口里登录。' -ForegroundColor Green
 }
 
+# Movement and explosions travel over UDP. When it is blocked a player can still
+# log in and enter a room, but nobody sees anybody else move.
+function Test-Udp([string] $Target) {
+    $count = 40
+    $result = [ordered]@{ Sent = $count; Received = 0; Loss = 100; Delay = 0; Worst = 0 }
+    $client = New-Object Net.Sockets.UdpClient ([Net.Sockets.AddressFamily]::InterNetwork)
+    try {
+        $client.Client.ReceiveTimeout = 30
+        $client.Connect($Target, 18000)
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $sent = @{}; $delays = New-Object Collections.Generic.List[double]
+        $remote = New-Object Net.IPEndPoint ([Net.IPAddress]::Any), 0
+        $marker = [Text.Encoding]::ASCII.GetBytes('QQT-UDP-CHECK?')
+        for ($index = 0; $index -lt $count + 40 -and $delays.Count -lt $count; $index++) {
+            if ($index -lt $count) {
+                $packet = New-Object byte[] 32
+                [Array]::Copy($marker, $packet, $marker.Length); $packet[17] = $index
+                $sent[$index] = $clock.Elapsed.TotalMilliseconds
+                try { [void] $client.Send($packet, 32) } catch { }
+            }
+            try {
+                $answer = $client.Receive([ref] $remote)
+                if ($answer.Length -eq 32 -and $answer[13] -eq 33 -and $sent.ContainsKey([int] $answer[17])) {
+                    $delays.Add($clock.Elapsed.TotalMilliseconds - $sent[[int] $answer[17]]); $sent.Remove([int] $answer[17])
+                }
+            } catch { }
+        }
+        if ($delays.Count) {
+            $sorted = @($delays | Sort-Object)
+            $result.Received = $delays.Count
+            $result.Loss = [math]::Round(100 * ($count - $delays.Count) / $count)
+            $result.Delay = [math]::Round($sorted[[int] [math]::Floor($sorted.Count / 2)])
+            $result.Worst = [math]::Round($sorted[-1])
+        }
+    } catch { } finally { $client.Close() }
+    return $result
+}
+
+function Show-UdpTest([string] $Target) {
+    Write-Host '正在检查动作数据（UDP 18000）能不能通……'
+    $result = Test-Udp $Target
+    if (-not $result.Received) {
+        Write-Notice '动作数据不通：能进房间，但会互相看不到对方行动，炸弹也不会炸。请先解决再玩：'
+        Write-Notice '  1. 房主的路由器或云服务器要转发、放行 UDP 18000。只开 TCP 不够，两种都要。'
+        Write-Notice '  2. 房主要用最新版的包重新启动服务端，旧版不会回应这个检查。'
+        Write-Notice '  3. 关掉游戏加速器、代理或 VPN 再试（虚拟局域网工具除外）。'
+        return $false
+    }
+    $text = "动作数据正常：延迟约 $($result.Delay) 毫秒，最慢 $($result.Worst) 毫秒，丢包 $($result.Loss)%。"
+    if ($result.Loss -ge 5 -or $result.Delay -ge 150) { Write-Notice "$text 网络较差，会感到卡顿。" }
+    else { Write-Host $text -ForegroundColor Green }
+    return $true
+}
+
 # ---- host ------------------------------------------------------------------
 
 function Get-AddressMode([string] $Value) {
@@ -300,20 +354,25 @@ function Start-Hosting {
         Write-Host '  朋友双击“2-玩家启动”，输入这个地址就能进。'
     }
     if ((Get-AddressMode $target) -eq 'remote-host') {
-        Write-Notice '如果这是公网地址：路由器要转发 TCP 17000、18000、18001、18080、18443 和 UDP 18000。'
+        Write-Notice '如果这是公网地址，路由器或云服务器要转发、放行两类端口，缺一不可：'
+        Write-Notice '  TCP 17000、18000、18001、18080、18443（登录和进房间）'
+        Write-Notice '  UDP 18000（动作和炸弹。漏了它，就会互相看不到对方行动）'
         Write-Notice "并请在管理页面改掉自带账号的初始密码：$gmUrl"
     }
     Write-Host ''
     if (-not $NoClient -and (Confirm-Choice '现在启动你自己的游戏吗？')) {
-        try { Start-Game $game $target }
+        # With a public address the host's own game stays inside this computer.
+        # Many routers do not lead UDP back into the house.
+        $own = if ((Get-AddressMode $target) -eq 'remote-host') { '127.0.0.2' } else { $target }
+        try { Start-Game $game $own }
         catch {
             Write-Notice $_.Exception.Message
-            if ((Get-AddressMode $target) -eq 'remote-host') { Write-Notice '有些路由器不允许从家里访问自己的公网地址。朋友能进而你进不去时，改用虚拟局域网工具。' }
             throw '服务端仍在运行，但你自己的游戏没有启动成功。'
         }
     }
     Write-Host ''
     Write-Host '关掉这个窗口不会停止服务端。不玩了请双击“3-停止服务端”。'
+    Write-Host '看不到对方行动或觉得卡时，打一局后双击“4-联机检查”。'
 }
 
 # ---- player ----------------------------------------------------------------
@@ -324,7 +383,7 @@ function Start-Playing {
     if (-not $target) {
         $previous = ''
         try { $previous = [string] (Get-Content -Raw -LiteralPath (Join-Path $game 'configs\network.json') | ConvertFrom-Json).client_server_ip } catch { }
-        if ($previous -eq '127.0.0.1') { $previous = '' }
+        if ($previous -like '127.*') { $previous = '' }
         Write-Step '输入房主发给你的服务器地址'
         if ($previous) { Write-Host "  直接回车 = 和上次一样：$previous" -ForegroundColor Green }
         while (-not $target) {
@@ -333,7 +392,93 @@ function Start-Playing {
             if (Test-Address $answer) { $target = $answer } else { Write-Notice '地址不对，应该像 192.168.1.10 或 play.example.com。' }
         }
     }
+    if ((Get-AddressMode $target) -ne 'local' -and -not (Show-UdpTest $target) -and -not (Confirm-Choice '仍然启动游戏吗？')) { return }
     Start-Game $game $target
+}
+
+# ---- check -----------------------------------------------------------------
+
+function Hide-Address([string] $Value) {
+    $ip = $Value -replace ':\d+$', ''
+    if ($ip -match '^(\d+)\.(\d+)\.\d+\.\d+$') { return "$($Matches[1]).$($Matches[2]).*.*" }
+    return $ip
+}
+
+# Summarizes the current server run from its log. It prints no complete public
+# address, so the result can be sent to someone who helps.
+function Show-Report {
+    $game = Find-GameFolder
+    if (-not $game) { throw '没有找到游戏文件夹。' }
+    $path = Join-Path $game 'runtime\logs\server-local.jsonl'
+    if (-not (Test-Path -LiteralPath $path)) { throw '这台电脑还没有开过服务端。请在房主的电脑上运行。' }
+    $players = @{}; $version = $false
+    $wanted = [regex] '"event":"(listener_started|account_auth_message|legacy_udp_presence|match_udp_status|udp_uplink_quality|room_peer_udp_multicast_routed_summary|room_peer_udp_multicast_rejected|room_peer_udp_endpoint_moved|peer_direct_path_withheld|udp_read_failed)"'
+    $stream = New-Object IO.FileStream $path, 'Open', 'Read', 'ReadWrite, Delete'
+    $reader = New-Object IO.StreamReader $stream
+    try {
+        while ($null -ne ($line = $reader.ReadLine())) {
+            $match = $wanted.Match($line)
+            if (-not $match.Success) { continue }
+            $name = $match.Groups[1].Value
+            if ($name -eq 'listener_started') {
+                if ($line.Contains('"result":"directory-http-local-ui"')) { $players = @{}; $version = $false }
+                if ($line.Contains('"result":"p2p-capture-host"')) { $version = $true }
+                continue
+            }
+            if ($line -notmatch '"account_id":"(\d+)"') { continue }
+            $account = $Matches[1]
+            if (-not $players.ContainsKey($account)) {
+                $players[$account] = @{ Tcp = ''; Udp = ''; Bad = ''; Relayed = 0; Rejected = 0; Received = 0; Lost = 0; Moved = 0; Missing = $false }
+            }
+            $player = $players[$account]
+            $result = if ($line -match '"result":"([^"]*)"') { $Matches[1] } else { '' }
+            $address = if ($line -match '"remote_address":"([^"]*)"') { $Matches[1] -replace ':\d+$', '' } else { '' }
+            switch ($name) {
+                'account_auth_message' { $player.Tcp = $address }
+                'legacy_udp_presence' { if ($result -eq 'presence_registered') { $player.Udp = $address } else { $player.Bad = $address } }
+                'match_udp_status' { $player.Missing = $result -eq 'missing'; if (-not $player.Tcp) { $player.Tcp = $address } }
+                'udp_uplink_quality' { if ($result -match '^received_(\d+)_lost_(\d+)$') { $player.Received += [long] $Matches[1]; $player.Lost += [long] $Matches[2] } }
+                'room_peer_udp_multicast_routed_summary' { if ($result -match '_packets_(\d+)_') { $player.Relayed += [long] $Matches[1] } }
+                'room_peer_udp_multicast_rejected' { $player.Rejected++ }
+                'room_peer_udp_endpoint_moved' { $player.Moved++ }
+            }
+        }
+    } finally { $reader.Close() }
+
+    Write-Step '联机检查（这次开服以来）'
+    if (-not $players.Count) { Write-Notice '还没有人登录过。请先和朋友打一局，再来检查。'; return }
+    $problems = 0
+    foreach ($account in $players.Keys | Sort-Object) {
+        $player = $players[$account]
+        Write-Host ''
+        Write-Host "账号 $account（来自 $(Hide-Address $player.Tcp)）" -ForegroundColor Cyan
+        if ($player.Udp) {
+            Write-Host '  动作数据通道：正常' -ForegroundColor Green
+        }
+        elseif ($player.Bad -and $player.Tcp -and $player.Bad -ne $player.Tcp) {
+            $problems++
+            Write-Notice "  动作数据通道：不通。登录来自 $(Hide-Address $player.Tcp)，动作数据却来自 $(Hide-Address $player.Bad)，服务端不能确认是同一个人。"
+            Write-Notice '  请这位玩家关掉加速器、代理或 VPN 后重新登录。'
+        }
+        else {
+            $problems++
+            Write-Notice '  动作数据通道：不通，服务端没有收到他的 UDP 数据。他和别人会互相看不到，炸弹也不会炸。'
+            Write-Notice '  最常见的原因是路由器或云服务器没有转发 UDP 18000（只转发了 TCP）。'
+        }
+        Write-Host "  转发给别人的动作：$($player.Relayed) 个数据包"
+        if ($player.Received) {
+            $loss = [math]::Round(100 * $player.Lost / ($player.Received + $player.Lost), 1)
+            $text = "  他发到服务端的丢包：$loss%（收到 $($player.Received)，丢失 $($player.Lost)）"
+            if ($loss -ge 3) { $problems++; Write-Notice "$text，偏高" } else { Write-Host $text }
+        }
+        if ($player.Rejected) { Write-Notice "  被拒绝的动作数据：$($player.Rejected) 个" }
+        if ($player.Moved) { Write-Host "  中途换过网络端口 $($player.Moved) 次，已自动跟上" }
+    }
+    Write-Host ''
+    if (-not $version) { Write-Notice '这份日志来自旧版服务端，没有丢包统计。更新后再打一局，结果会更准。' }
+    if ($problems) { Write-Notice "发现 $problems 处问题，见上面黄色的字。" }
+    else { Write-Host '每个人的动作数据都到了服务端。' -ForegroundColor Green }
+    Write-Host '可以把这个窗口截图发给帮你排查的人，里面没有完整的 IP。'
 }
 
 function Stop-Hosting {
@@ -348,6 +493,7 @@ try {
         'Host' { Start-Hosting }
         'Player' { Start-Playing }
         'Stop' { Stop-Hosting }
+        'Check' { Show-Report }
         'Firewall' { Set-Firewall $ServerProgram }
     }
     exit 0

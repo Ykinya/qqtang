@@ -243,7 +243,7 @@ func (server *Server) dispatchDirectoryStage(config ListenerConfig, session *con
 		return
 	}
 	server.attachAccountAuthNavigation(session, remote, inspection.EnvelopeUIN)
-	outcome.response, err = directory.BuildLocalResponse(inspection.EnvelopeUIN, inspection.OuterSequence, server.directoryHallPayload)
+	outcome.response, err = directory.BuildLocalResponse(inspection.EnvelopeUIN, inspection.OuterSequence, server.hallPayloadFor(session))
 	if err != nil {
 		server.log(logEvent{Level: "error", Event: "directory_response_build_failed", ConnectionID: connectionID, AccountID: fmt.Sprint(inspection.EnvelopeUIN), Result: "qqt_directory_response", ErrorContext: err.Error()})
 		outcome.response = nil

@@ -18,6 +18,9 @@ const (
 	LegacyUDPPresenceType  LegacyUDPMessageType = 1
 	LegacyUDPMulticastType LegacyUDPMessageType = 2
 	LegacyUDPRoomPeerType  LegacyUDPMessageType = 3
+	// LegacyUDPKeepaliveType is the bare header a registered client sends from
+	// its gameplay socket when it had nothing else to send for 20 timer ticks.
+	LegacyUDPKeepaliveType LegacyUDPMessageType = 5
 )
 
 // This file is the authoritative home for protocol enum families and bit

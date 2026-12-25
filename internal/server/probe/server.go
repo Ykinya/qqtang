@@ -101,6 +101,7 @@ type Server struct {
 	gmHandler                   http.Handler
 	gmHTTPServer                *http.Server
 	directoryHallPayload        []byte
+	hostHallPayload             []byte
 	gameSectionID               uint16
 	sessionPath                 string
 }
@@ -513,6 +514,7 @@ func New(config Config) (*Server, error) {
 		virtualRoomPeerSeq:    make(map[uint32]uint32),
 		virtualRoomPeerSendMu: make(map[uint32]*sync.Mutex),
 		directoryHallPayload:  directoryHallPayload,
+		hostHallPayload:       resources.hostHallPayload,
 		gameSectionID:         gameSectionID,
 	}
 	server.logWriter = server.queueLog(os.Stdout)
@@ -624,6 +626,12 @@ func (server *Server) Start(ctx context.Context) error {
 			server.addresses = append(server.addresses, BoundAddress{Name: config.Name, Network: config.Network, Address: connection.LocalAddr().String()})
 			server.wg.Add(1)
 			go server.serveUDP(ctx, connection, config)
+			if hostConnection := listenHostUDP(connection); hostConnection != nil {
+				server.closers = append(server.closers, hostConnection)
+				server.addresses = append(server.addresses, BoundAddress{Name: config.Name + "-host", Network: config.Network, Address: hostConnection.LocalAddr().String()})
+				server.wg.Add(1)
+				go server.serveUDP(ctx, hostConnection, config)
+			}
 		}
 	}
 	if server.gmHandler != nil {
@@ -1739,12 +1747,15 @@ func (server *Server) serveUDP(ctx context.Context, connection *net.UDPConn, con
 			server.log(logEvent{Level: "warn", Event: "datagram_rejected", ConnectionID: id, MessageLength: n, Result: "over_limit", Network: "udp", LocalAddress: local, RemoteAddress: remote.String()})
 			continue
 		}
+		if answerUDPCheck(connection, remote, buffer[:n]) {
+			continue
+		}
 		data := append([]byte(nil), buffer[:n]...)
 		// High-FPS room movement is forwarded unchanged but omitted from per-packet
 		// diagnostics. Avoid synchronously serializing every per-destination clone
 		// on this single receive goroutine; action and unknown datagrams keep their
 		// full inbound/outbound evidence.
-		if !roomPeerMulticastDatagram(data) {
+		if !roomPeerMulticastDatagram(data) && !roomPeerKeepaliveDatagram(data) {
 			server.captureRecord(capture.NewRecord(time.Now(), id, "client_to_server", "udp", local, remote.String(), data))
 			server.log(logEvent{Level: "info", Event: "message_received", ConnectionID: id, MessageLength: n, Result: "captured", Network: "udp", LocalAddress: local, RemoteAddress: remote.String()})
 		}

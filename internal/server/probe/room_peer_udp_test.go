@@ -477,7 +477,7 @@ func TestRoomPeerUDPMulticastSkipsDepartedTargetAndKeepsLiveTarget(t *testing.T)
 			Data: []byte{1, 2, 3},
 		},
 	}
-	_, _, recipients, _, err := server.resolveLegacyUDPMulticastTargets(packet, actorEndpoint)
+	_, _, recipients, _, err := server.resolveLegacyUDPMulticastTargets(nil, packet, actorEndpoint)
 	if err != nil {
 		t.Fatal(err)
 	}

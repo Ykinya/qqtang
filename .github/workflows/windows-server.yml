@@ -1,0 +1,79 @@
+name: Windows server
+
+# Builds and tests only the server program. The published artifact is a drop-in
+# replacement for runtime/bin/qqt-server-local.exe in the v1.3.4 package and
+# contains no client files.
+on:
+  push:
+    branches: ["claude/adoring-allen-i45djn"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CGO_ENABLED: "1"
+      PACKAGE_URL: https://github.com/kuuhaku1314/qqtang/releases/download/v1.3.4/QQTang-Local.zip
+      PACKAGE_SHA256: fd9d80320605bebbe6c5d42fa182dfbe74486405fa3718093513b10969fabec7
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test ./... -count=1
+      - name: Test the AI backend
+        env:
+          QQTANG_TEST_ONNX_MODEL: ${{ github.workspace }}\configs\models\qqtang-rule1.onnx
+          QQTANG_TEST_ONNX_METADATA: ${{ github.workspace }}\configs\models\qqtang-rule1.onnx.json
+          QQTANG_TEST_ONNX_RUNTIME: ${{ github.workspace }}\build-assets\onnxruntime\windows-amd64\onnxruntime.dll
+        run: go test -tags onnxruntime ./internal/game/battleai -count=1
+      - name: Measure multiplayer latency
+        env:
+          QQTANG_LATENCY_REPORT: "1"
+        run: go test ./internal/server/probe -count=1 -v -run 'TestMultiplayerLatencyReport|DelayedAcknowledgement'
+      - name: Build
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          go build -tags onnxruntime -trimpath -o dist/qqt-server-local.exe ./cmd/qqt-server
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          (Get-FileHash dist/qqt-server-local.exe -Algorithm SHA256).Hash.ToLower() + "  qqt-server-local.exe" | Tee-Object dist/SHA256.txt
+      - name: Start inside the v1.3.4 package
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'package'
+          $zip = Join-Path $env:RUNNER_TEMP 'package.zip'
+          curl.exe -sSfL -o $zip $env:PACKAGE_URL
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:PACKAGE_SHA256) { throw 'package hash mismatch' }
+          tar.exe -xf $zip -C (New-Item -ItemType Directory -Force $work)
+          $root = Join-Path $work 'QQTang-Local'
+          Copy-Item dist/qqt-server-local.exe (Join-Path $root 'runtime/bin/qqt-server-local.exe') -Force
+          $out = Join-Path $env:RUNNER_TEMP 'stdout.log'; $err = Join-Path $env:RUNNER_TEMP 'stderr.log'
+          $server = Start-Process (Join-Path $root 'runtime/bin/qqt-server-local.exe') -ArgumentList '-config','configs\server-directory-local-ui.json' -WorkingDirectory $root -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
+          $ready = $false
+          for ($i = 0; $i -lt 60 -and -not $server.HasExited -and -not $ready; $i++) {
+            Start-Sleep -Seconds 1
+            $ready = [bool](Select-String -Path $out -Pattern '"event":"server_ready"' -Quiet)
+          }
+          $ports = (Get-NetTCPConnection -OwningProcess $server.Id -State Listen).LocalPort | Sort-Object -Unique
+          $udp = (Get-NetUDPEndpoint -OwningProcess $server.Id).LocalPort
+          Stop-Process -Id $server.Id -Force
+          Get-Content $err
+          if (-not $ready) { throw 'server did not become ready' }
+          "TCP: $ports; UDP: $udp"
+          foreach ($port in 17000, 18000, 18001, 18080, 18443) { if ($ports -notcontains $port) { throw "TCP $port is not listening" } }
+          if ($udp -notcontains 18000) { throw 'UDP 18000 is not listening' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qqt-server-windows-amd64
+          path: dist/
+          if-no-files-found: error

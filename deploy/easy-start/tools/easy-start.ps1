@@ -412,7 +412,7 @@ function Show-Report {
     $path = Join-Path $game 'runtime\logs\server-local.jsonl'
     if (-not (Test-Path -LiteralPath $path)) { throw '这台电脑还没有开过服务端。请在房主的电脑上运行。' }
     $players = @{}; $version = $false
-    $wanted = [regex] '"event":"(listener_started|account_auth_message|legacy_udp_presence|match_udp_status|udp_uplink_quality|room_peer_udp_multicast_routed_summary|room_peer_udp_multicast_rejected|room_peer_udp_endpoint_moved|peer_direct_path_withheld|udp_read_failed)"'
+    $wanted = [regex] '"event":"(listener_started|account_auth_message|legacy_udp_presence|match_udp_status|udp_uplink_quality|room_peer_udp_multicast_routed_summary|room_peer_udp_multicast_rejected|room_peer_udp_endpoint_moved|udp_endpoint_shared)"'
     $stream = New-Object IO.FileStream $path, 'Open', 'Read', 'ReadWrite, Delete'
     $reader = New-Object IO.StreamReader $stream
     try {
@@ -428,7 +428,7 @@ function Show-Report {
             if ($line -notmatch '"account_id":"(\d+)"') { continue }
             $account = $Matches[1]
             if (-not $players.ContainsKey($account)) {
-                $players[$account] = @{ Tcp = ''; Udp = ''; Bad = ''; Relayed = 0; Rejected = 0; Received = 0; Lost = 0; Moved = 0; Missing = $false }
+                $players[$account] = @{ Tcp = ''; Udp = ''; Bad = ''; Relayed = 0; Rejected = 0; Received = 0; Lost = 0; Moved = 0; Shared = ''; Missing = $false }
             }
             $player = $players[$account]
             $result = if ($line -match '"result":"([^"]*)"') { $Matches[1] } else { '' }
@@ -441,6 +441,7 @@ function Show-Report {
                 'room_peer_udp_multicast_routed_summary' { if ($result -match '_packets_(\d+)_') { $player.Relayed += [long] $Matches[1] } }
                 'room_peer_udp_multicast_rejected' { $player.Rejected++ }
                 'room_peer_udp_endpoint_moved' { $player.Moved++ }
+                'udp_endpoint_shared' { $player.Shared = $result -replace '^with_', '' }
             }
         }
     } finally { $reader.Close() }
@@ -452,7 +453,12 @@ function Show-Report {
         $player = $players[$account]
         Write-Host ''
         Write-Host "账号 $account（来自 $(Hide-Address $player.Tcp)）" -ForegroundColor Cyan
-        if ($player.Udp) {
+        if ($player.Shared) {
+            $problems++
+            Write-Notice "  动作数据通道：和账号 $($player.Shared) 混在了一起。房主的路由器把两个人的 UDP 合并成了同一个地址，服务端分不开。"
+            Write-Notice '  房主请用“1-房主启动”进自己的游戏。仍然这样时，关闭路由器的“全锥形 NAT / NAT 加速”，或改用虚拟局域网工具。'
+        }
+        elseif ($player.Udp) {
             Write-Host '  动作数据通道：正常' -ForegroundColor Green
         }
         elseif ($player.Bad -and $player.Tcp -and $player.Bad -ne $player.Tcp) {

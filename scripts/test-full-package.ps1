@@ -77,9 +77,11 @@ $log = "$game\runtime\logs\server-local.jsonl"
     '{"event":"match_udp_status","account_id":"1000002","result":"missing","remote_address":"203.0.113.77:1"}'
     '{"event":"account_auth_message","account_id":"1000003","result":"received","remote_address":"203.0.113.88:1"}'
     '{"event":"legacy_udp_presence","account_id":"1000003","result":"lease_touched_unregistered","remote_address":"198.51.100.4:1"}'
+    '{"event":"legacy_udp_presence","account_id":"1000004","result":"presence_registered","remote_address":"192.168.1.1:5"}'
+    '{"event":"udp_endpoint_shared","account_id":"1000004","result":"with_1000002","remote_address":"192.168.1.1:5"}'
 ) | Add-Content $log -Encoding utf8
 Run '4-联机检查' @()
-Assert ($code -eq 0 -and $text -match '丢包：10%' -and $text -match '没有转发 UDP 18000' -and $text -match '198\.51\.\*\.\*' -and $text -notmatch '113\.77|113\.88|100\.4') 'the report names each problem and hides addresses'
+Assert ($code -eq 0 -and $text -match '丢包：10%' -and $text -match '没有转发 UDP 18000' -and $text -match '198\.51\.\*\.\*' -and $text -match '和账号 1000002 混在了一起' -and $text -notmatch '113\.77|113\.88|100\.4') 'the report names each problem and hides addresses'
 
 Remove-Item $installed
 Run '1-房主启动' @('-Address', $address, '-Yes')

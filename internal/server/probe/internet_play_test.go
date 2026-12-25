@@ -235,3 +235,86 @@ func (lines lineChannel) Write(data []byte) (int, error) {
 	}
 	return len(data), nil
 }
+
+// A real server log showed every UDP datagram of an internet player arriving
+// from the host's gateway while the player's TCP kept its public address.
+func TestPlayerBehindSourceRewritingRouterIsAccepted(t *testing.T) {
+	server, host, friend := newRoomPeerUDPTestServer(t)
+	var log bytes.Buffer
+	server.logWriter = &log
+	host.remoteAddress, friend.remoteAddress = "127.0.0.1:41001", "203.0.113.9:4700"
+	socket, hostSocket := listenRoomPeerUDPTest(t), listenRoomPeerUDPTest(t)
+	defer socket.Close()
+	defer hostSocket.Close()
+	gateway := func(port int) *net.UDPAddr { return &net.UDPAddr{IP: net.IPv4(192, 168, 1, 1), Port: port} }
+	send := func(session *connectionSession, from *net.UDPAddr, kind game.LegacyUDPMessageType, number uint32, target *connectionSession) {
+		t.Helper()
+		packet := game.LegacyUDPControlPacket{Header: game.LegacyUDPControlHeader{PlayerID: session.Profile.PlayerID, UIN: session.UIN, Type: kind, PacketNumber: number}}
+		if kind == game.LegacyUDPPresenceType {
+			packet.Presence = &game.LegacyUDPEndpoint{IPv4: [4]byte{10, 0, 0, 1}, Port: 1}
+		} else {
+			packet.Multicast = &game.LegacyUDPMulticastPayload{Targets: []game.LegacyUDPMulticastTarget{{PlayerID: target.Profile.PlayerID, UIN: target.UIN}}, Data: []byte{1, 2, 3}}
+		}
+		data, err := packet.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		server.handleLegacyUDPControl(socket, "game-udp", "test", "", from, data)
+	}
+	friendPort := func() int {
+		if presence, found := server.roomPeerUDPPresence[friend.UIN]; found {
+			return presence.Address.Port
+		}
+		return 0
+	}
+	hostAddress := hostSocket.LocalAddr().(*net.UDPAddr)
+
+	// Strangers who reach the socket directly are still refused.
+	send(friend, &net.UDPAddr{IP: net.IPv4(198, 51, 100, 4), Port: 9}, game.LegacyUDPPresenceType, 1, nil)
+	if friendPort() != 0 {
+		t.Fatal("a foreign public address registered as the player")
+	}
+	send(host, hostAddress, game.LegacyUDPPresenceType, 1, nil)
+	send(friend, gateway(62772), game.LegacyUDPPresenceType, 2, nil)
+	if friendPort() != 62772 {
+		t.Fatalf("player behind the router was not registered:\n%s", log.String())
+	}
+	send(friend, gateway(62772), game.LegacyUDPMulticastType, 3, host)
+	data := make([]byte, 2048)
+	for _, want := range []game.LegacyUDPMessageType{game.LegacyUDPPresenceType, game.LegacyUDPMulticastType} {
+		_ = hostSocket.SetReadDeadline(time.Now().Add(time.Second))
+		n, _, err := hostSocket.ReadFromUDP(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if packet, decodeErr := game.DecodeLegacyUDPControlPacket(data[:n]); decodeErr != nil || packet.Header.Type != want {
+			t.Fatalf("host received %+v (%v), want type %d", packet.Header, decodeErr, want)
+		}
+	}
+
+	// The gateway address proves nothing, so an active player keeps the endpoint.
+	send(friend, gateway(50000), game.LegacyUDPPresenceType, 900, nil)
+	send(friend, gateway(50000), game.LegacyUDPMulticastType, 901, host)
+	if friendPort() != 62772 {
+		t.Fatal("another internet sender took over an active player")
+	}
+	server.roomPeerUDPMu.Lock()
+	silent := server.roomPeerUDPPresence[friend.UIN]
+	silent.lastSeen = time.Now().Add(-maskedSourceHold)
+	server.roomPeerUDPPresence[friend.UIN] = silent
+	server.roomPeerUDPMu.Unlock()
+	send(friend, gateway(50000), game.LegacyUDPMulticastType, 902, host)
+	if friendPort() != 50000 {
+		t.Fatal("a silent player could not return through a new port")
+	}
+
+	// Two players behind one rewritten address and port cannot be told apart.
+	host.remoteAddress = "203.0.113.10:5000"
+	server.roomPeerUDPMu.Lock()
+	delete(server.roomPeerUDPPresence, host.UIN)
+	server.roomPeerUDPMu.Unlock()
+	send(host, gateway(50000), game.LegacyUDPPresenceType, 1, nil)
+	if !strings.Contains(log.String(), `"event":"udp_endpoint_shared"`) {
+		t.Fatal("merged players were not reported")
+	}
+}

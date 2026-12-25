@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"qqtang/internal/accountauth"
+	"qqtang/internal/asyncwriter"
 	"qqtang/internal/clientdata/sceneelement"
 	"qqtang/internal/game/battleai"
 	"qqtang/internal/game/battleengine"
@@ -79,6 +80,7 @@ type Server struct {
 	petExperienceTable          []uint32
 	logFile                     *os.File
 	logWriter                   io.Writer
+	logQueues                   []*asyncwriter.Writer
 	logMu                       sync.Mutex
 	applicationMu               sync.Mutex
 	roomActors                  roomActorSystem
@@ -482,7 +484,7 @@ func New(config Config) (*Server, error) {
 		return nil, err
 	}
 	server := &Server{
-		config: config, capture: captureWriter, logWriter: os.Stdout, sessionPath: sessionPath,
+		config: config, capture: captureWriter, sessionPath: sessionPath,
 		serverLifecycle:     newServerLifecycle(),
 		authenticationState: newAuthenticationState(),
 		mapCatalog:          catalog, adventureRules: adventureRules, roleRules: roleRules,
@@ -507,6 +509,7 @@ func New(config Config) (*Server, error) {
 		directoryHallPayload:  directoryHallPayload,
 		gameSectionID:         gameSectionID,
 	}
+	server.logWriter = server.queueLog(os.Stdout)
 	if config.GMHTTPAddress != "" {
 		gm, gmErr := gmserver.New(playerStore, itemEntries, equipmentCatalog, config.ClientRoot, config.playerProfileForUIN,
 			gmserver.WithCredentials(config.GMCredentials), gmserver.WithItemImageAliases(config.ItemImageAliasesPath),
@@ -546,7 +549,7 @@ func New(config Config) (*Server, error) {
 			}
 			return nil, fmt.Errorf("open log file: %w", err)
 		}
-		server.logWriter = io.MultiWriter(os.Stdout, server.logFile)
+		server.logWriter = io.MultiWriter(server.logWriter, server.queueLog(server.logFile))
 	}
 	server.competitiveAICloser = competitiveAICloser
 	competitiveAICloser = nil
@@ -726,6 +729,10 @@ func (server *Server) closeResources() error {
 	server.wg.Wait()
 	if err := server.capture.Close(); err != nil && first == nil {
 		first = err
+	}
+	for _, queue := range server.logQueues {
+		// Diagnostics are best effort: a paused console must not hold shutdown.
+		_ = queue.Close(logFlushTimeout)
 	}
 	if server.logFile != nil {
 		if err := server.logFile.Close(); err != nil && first == nil {
@@ -1775,11 +1782,38 @@ func (server *Server) recordError(err error) {
 	server.log(logEvent{Level: "error", Event: "server_error", ErrorContext: err.Error()})
 }
 
+const logFlushTimeout = 2 * time.Second
+
+// queueLog gives one log destination its own background writer, so neither a
+// slow disk nor a paused console window can delay packets or the other sink.
+func (server *Server) queueLog(sink io.Writer) io.Writer {
+	queue := asyncwriter.New(sink, asyncwriter.DefaultLimit, func(records uint64) []byte {
+		line, err := json.Marshal(logEvent{
+			Time: time.Now().UTC(), Level: "warn", Event: "log_records_dropped",
+			Result: fmt.Sprintf("records_%d", records), ErrorContext: "log destination is not keeping up",
+		})
+		if err != nil {
+			return nil
+		}
+		return append(line, '\n')
+	})
+	server.logQueues = append(server.logQueues, queue)
+	return logSink{queue}
+}
+
+// logSink hides one destination's errors from io.MultiWriter, which would
+// otherwise skip the remaining destinations for that record.
+type logSink struct{ queue *asyncwriter.Writer }
+
+func (sink logSink) Write(record []byte) (int, error) {
+	_, _ = sink.queue.Write(record)
+	return len(record), nil
+}
+
 func (server *Server) log(event logEvent) {
 	event.Time = time.Now().UTC()
 	server.logMu.Lock()
 	defer server.logMu.Unlock()
-	// Encoder already writes one complete JSON record. A new 4 KiB buffered
-	// writer flushed on every line adds an allocation without batching any IO.
+	// The encoder issues one Write per record, which the queue keeps whole.
 	_ = json.NewEncoder(server.logWriter).Encode(event)
 }

@@ -37,9 +37,10 @@ Assert ($code -eq 0 -and (Get-Process qqt-server-local).Id -eq $process.Id) 'sec
 
 # Answer the questions through the keyboard path: new account, no client.
 $answers = "y`ny`n测试玩家`nabc123`nn`nn`n"
-$text = ($answers | powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$kit\tools\easy-start.ps1" -Role Host | Out-String); Write-Host $text
+$OutputEncoding = [Text.UTF8Encoding]::new($false)
+$text = ($answers | & cmd.exe /d /c (Join-Path $kit '1-房主启动.cmd') | Out-String); Write-Host $text
 $accounts = (Invoke-RestMethod http://127.0.0.1:18100/gm/api/accounts).accounts
-Assert ($accounts.uin -contains 1000003) 'a friend account is created interactively'
+Assert ([bool] ($accounts | Where-Object { $_.uin -eq 1000003 -and $_.nickname -eq '测试玩家' })) 'a friend account is created interactively'
 
 Run '2-玩家启动' @('-Address', '127.0.0.2.example.invalid')
 Assert ($code -eq 1 -and $text -match '没有成功') 'an unreachable host gives an error'

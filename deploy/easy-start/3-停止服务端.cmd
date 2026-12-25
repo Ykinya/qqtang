@@ -3,6 +3,8 @@ setlocal
 chcp 65001 >nul
 title QQTang Stop
 if not exist "%~dp0tools\easy-start.ps1" goto missing
+rem PowerShell 7 would pass on module folders that this version cannot use.
+set "PSModulePath="
 powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\easy-start.ps1" -Role Stop %*
 set "RESULT=%errorlevel%"
 echo.

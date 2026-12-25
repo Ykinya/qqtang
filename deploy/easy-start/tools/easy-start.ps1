@@ -68,7 +68,7 @@ function Get-Package {
     $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
     if (-not (Test-Path -LiteralPath $curl)) { throw "这台电脑缺少系统下载工具（需要 Windows 10 或更新版本）。请用浏览器下载：`n$packageUrl`n放到本文件夹后重新运行。" }
     Write-Host "正在从原作者的发布页下载游戏包（约 275 MB）。中断后重新运行会接着下载。"
-    $arguments = @('--location', '--fail', '--connect-timeout', '20', '--speed-limit', '1024', '--speed-time', '30', '--continue-at', '-', '--output', $partial)
+    $arguments = @('--location', '--fail', '--progress-bar', '--connect-timeout', '20', '--speed-limit', '1024', '--speed-time', '30', '--continue-at', '-', '--output', $partial)
     # curl ignores the proxy configured in Windows settings.
     $target = [Uri] $packageUrl
     $proxy = [Net.WebRequest]::GetSystemWebProxy().GetProxy($target)

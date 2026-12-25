@@ -12,11 +12,10 @@ const sioTCPSetAckFrequency = 0x98000017
 // promptAcknowledger prepares a client connection for immediate TCP
 // acknowledgements and returns a function to call after every read.
 //
-// The 5.2 client never disables Nagle's algorithm: while one small packet is
-// unacknowledged it holds back the next. A delayed acknowledgement on this side
-// (40 to 200 ms on Windows) then becomes input lag for reliable actions. An ACK
-// frequency of one disables the delay for this socket. Windows versions without
-// this control keep their default behavior.
+// See the Linux version for the reason. An ACK frequency of one asks Windows not
+// to delay acknowledgements on this socket; versions without this control keep
+// their default. The gain is measured on Linux only: Windows does not delay
+// acknowledgements on loopback, which is all the tests can use.
 func promptAcknowledger(connection net.Conn) func() {
 	if tcp, ok := connection.(*net.TCPConn); ok {
 		if raw, err := tcp.SyscallConn(); err == nil {

@@ -19,6 +19,8 @@ $manifestHash = 'BCCFA25E8799F2CC0F0E9B31806A288B4400B71534B5330D32153B61718E6B3
 $gmUrl = 'http://127.0.0.1:18100/gm/'
 $kit = Split-Path -Parent $PSScriptRoot
 $fixedServer = Join-Path $PSScriptRoot 'qqt-server-local.exe'
+# The full package already contains the game with the fixed server installed.
+$fullPackage = Test-Path -LiteralPath (Join-Path $PSScriptRoot 'full-package.txt')
 
 function Write-Step([string] $Text) { Write-Host ''; Write-Host "== $Text" -ForegroundColor Cyan }
 function Write-Notice([string] $Text) { Write-Host $Text -ForegroundColor Yellow }
@@ -43,6 +45,7 @@ function Test-GameFolder([string] $Path) {
 }
 
 function Find-GameFolder {
+    if ($fullPackage) { return $kit }
     $parent = Split-Path -Parent $kit
     $candidates = @($kit, (Join-Path $kit 'QQTang-Local'))
     if ($parent) { $candidates += @($parent, (Join-Path $parent 'QQTang-Local')) }
@@ -101,6 +104,11 @@ function Assert-UsablePath([string] $Path) {
 }
 
 function Install-Game {
+    if ($fullPackage) {
+        foreach ($file in 'runtime\bin\qqt-server-local.exe', 'runtime\bin\qqt-launcher-core.exe', 'runtime\client-patched\Client.exe') {
+            if (-not (Test-Path -LiteralPath (Join-Path $kit $file) -PathType Leaf)) { throw "游戏文件不完整，缺少：$file`n请重新解压整个压缩包。如果又消失了，请查看安全软件的提示。" }
+        }
+    }
     $game = Find-GameFolder
     if ($game) { Assert-UsablePath $game; return $game }
     Assert-UsablePath $kit
@@ -139,6 +147,7 @@ function Invoke-Launcher([string] $Game, [string[]] $Arguments) {
 
 # Installs the fixed server once, keeping the original program and the saves.
 function Update-Server([string] $Game) {
+    if ($fullPackage) { return }
     $server = Join-Path $Game 'runtime\bin\qqt-server-local.exe'
     if ((Test-Path -LiteralPath $server) -and (Get-Sha256 $server) -eq (Get-Sha256 $fixedServer)) { return }
     Write-Step '更换为修复卡顿的服务端'
